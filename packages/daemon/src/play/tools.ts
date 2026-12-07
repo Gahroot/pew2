@@ -64,39 +64,44 @@ const def = (
 const OBJ = str(
   "The Play objective id (po_...) or DAVE's objective id. Optional when the conversation is clearly about one piece of work.",
 );
+const REF = str(
+  "The user's own words for the work when you have no id: 'the billing one', 'the invoice export', 'that approval'. Pew resolves it; if it asks which one, ask the user.",
+);
 
 export const PLAY_TOOLS: readonly Def[] = [
   def(
     "plan_backlog_item",
     "Show EZ Coder's plan for a backlog objective: projects, jobs, their order, risks and steps for the user. Asks EZ Coder to plan it first if needed (planning runs nothing). Read the plan briefly, then ask one yes/no: start it?",
-    { objectiveId: OBJ },
+    { objectiveId: OBJ, ref: REF },
   ),
   def(
     "start_planned_work",
     "Start exactly the plan the user just heard. Call once to get a confirmToken and question, ask it, and call again with the token and userConfirmed true only after an explicit yes. If the plan changed, it asks again.",
-    { objectiveId: OBJ, ...CONFIRM },
+    { objectiveId: OBJ, ref: REF, ...CONFIRM },
   ),
   def(
     "work_status",
     "Where EZ Coder work stands: DAVE's recommendations not started, plans awaiting a yes, authorized/queued/running jobs, what a coder claims is done, what git and the checks observed, and what the user verified. Never call a claim verified.",
-    { objectiveId: OBJ },
+    { objectiveId: OBJ, ref: REF },
   ),
   def(
     "answer_play_approval",
     "Answer something EZ Coder work waits on (from list_waiting's play items). deny needs no token. approve of a risky step needs a confirmToken: call once, read the action and its consequence, ask, and call again after a yes. For a question, pass answer.",
     {
-      approvalId: str("The approvalId from list_waiting."),
+      approvalId: str("The approvalId from list_waiting. Optional when ref names it."),
+      ref: REF,
       decision: { type: "string", description: "approve or deny", enum: ["approve", "deny"] },
       answer: str("For a question: the user's answer in their words."),
       ...CONFIRM,
     },
-    ["approvalId", "decision"],
+    ["decision"],
   ),
   def(
     "control_work",
     "Cancel, pause, resume or retry EZ Coder work. pause needs no token; cancel, resume and retry need a confirmToken and a spoken yes.",
     {
       objectiveId: OBJ,
+      ref: REF,
       action: {
         type: "string",
         description: "cancel, pause, resume or retry",
@@ -110,18 +115,21 @@ export const PLAY_TOOLS: readonly Def[] = [
   def(
     "expand_scope",
     "Let EZ Coder work touch the extra projects a scope request asks for (from list_waiting). Needs a confirmToken and a spoken yes. To refuse, use answer_play_approval with deny.",
-    { approvalId: str("The scope request's approvalId."), ...CONFIRM },
-    ["approvalId"],
+    {
+      approvalId: str("The scope request's approvalId. Optional when ref names it."),
+      ref: REF,
+      ...CONFIRM,
+    },
   ),
   def(
     "show_evidence",
     "Put a piece of work's evidence (screenshots, recordings, reports) on the user's phone and say what it shows: commits, files, checks the runner observed, criteria the coder claims.",
-    { objectiveId: OBJ },
+    { objectiveId: OBJ, ref: REF },
   ),
   def(
     "verify_work",
     "The user accepts finished work as delivered. Needs a confirmToken and a spoken yes. It does not close the meeting promise in DAVE; offer that as a separate step afterwards.",
-    { objectiveId: OBJ, ...CONFIRM },
+    { objectiveId: OBJ, ref: REF, ...CONFIRM },
   ),
   def("list_channels", "List EZ Coder's Play channels (each with a captain coordinating work)."),
   def(
@@ -207,22 +215,126 @@ function gate<T>(r: ActResult<T>): ToolResult | undefined {
   return failure(r);
 }
 
-/** The Play objective an argument or the conversation means. */
-async function objectiveId(
+const PLAY_ID = /^(?:po|pj|pa|pg)_[A-Za-z0-9_-]{1,116}$/;
+const DAVE_ID = /^[a-f0-9]{16}$/;
+
+/** What the operator's words or the conversation picked, or the question to ask instead. */
+type Picked =
+  | { id: string; title?: string; resolvedFrom?: "words" | "conversation" }
+  | { proposalId: string; title?: string; resolvedFrom: "words" | "conversation" }
+  | { ask: ToolResult }
+  | { none: true };
+
+const clarify = (
+  question: string,
+  options: { id: string; title: string }[],
+): { ask: ToolResult } => ({
+  ask: good({
+    done: false,
+    needsClarification: true,
+    question,
+    ...(options.length
+      ? { options: options.map((o) => ({ ...o, title: say(o.title, 80) })) }
+      : null),
+    next: "Ask the user which one; never pick for them.",
+  }),
+});
+
+/** Words the model passed in an id field ("the billing one") are a reference, not an id. */
+function words(args: Record<string, unknown>, idKey: string): string | undefined {
+  const ref = text(args, "ref", 200);
+  if (ref) return ref;
+  const given = text(args, idKey, 200);
+  if (!given || PLAY_ID.test(given) || DAVE_ID.test(given)) return undefined;
+  // An id has digits or underscores; "billing" or "the invoice export" is a description.
+  return /\s|[A-Z]/.test(given) || !/[0-9_]/.test(given) ? given : undefined;
+}
+
+/**
+ * The Play objective (or, where allowed, a DAVE proposal not yet with EZ
+ * Coder) that an id, the operator's words or the conversation means.
+ */
+function pickObjective(
   args: Record<string, unknown>,
   ctx: PlayToolContext,
-): Promise<string | undefined> {
-  const given = text(args, "objectiveId", 120);
+  opts: { proposals?: boolean } = {},
+): Picked {
+  const memory = ctx.play.memory;
+  const said = words(args, "objectiveId");
+  const given = said ? undefined : text(args, "objectiveId", 120);
   if (given) {
-    if (/^[a-f0-9]{16}$/.test(given)) return ctx.play.auth.proposal(given)?.objectiveId ?? given;
-    return given;
+    if (DAVE_ID.test(given)) {
+      const linked = ctx.play.auth.proposal(given)?.objectiveId;
+      return linked
+        ? { id: linked }
+        : opts.proposals
+          ? { proposalId: given, resolvedFrom: "words" }
+          : { id: given };
+    }
+    return { id: given };
+  }
+  const kinds = opts.proposals ? (["objective", "proposal"] as const) : (["objective"] as const);
+  const live = (e: { kind: string; state?: string }) =>
+    !(e.kind === "objective" && (e.state === "cancelled" || e.state === "verified")) &&
+    !(e.kind === "proposal" && e.state !== "executable");
+  if (said) {
+    const r = memory.resolve(said, kinds, live);
+    if (!r.ok) return clarify(r.question, r.options);
+    const e = r.entry;
+    if (e.kind === "proposal")
+      return e.objectiveId
+        ? { id: e.objectiveId, title: e.title, resolvedFrom: "words" }
+        : { proposalId: e.id, title: e.title, resolvedFrom: "words" };
+    return { id: e.id, title: e.title, resolvedFrom: "words" };
   }
   const refs = [...ctx.refs()].filter((r) => r.kind === "objective").sort((a, b) => b.at - a.at);
-  if (refs[0]) return refs[0].id;
-  const live = ctx.play
+  if (refs[0]) return { id: refs[0].id, resolvedFrom: "conversation" };
+  const talked = memory.resolve(undefined, ["objective"], live);
+  if (talked.ok && talked.via === "conversation")
+    return { id: talked.entry.id, title: talked.entry.title, resolvedFrom: "conversation" };
+  const open = ctx.play
     .cachedObjectives()
     .filter((o) => !["verified", "cancelled"].includes(o.state));
-  return live.length === 1 ? live[0]!.objectiveId : undefined;
+  return open.length === 1 ? { id: open[0]!.objectiveId } : { none: true };
+}
+
+/** The pending approval an id, the operator's words or the conversation means. */
+function pickApproval(args: Record<string, unknown>, ctx: PlayToolContext): Picked {
+  const said = words(args, "approvalId");
+  const given = said ? undefined : text(args, "approvalId", 120);
+  if (given) return { id: given };
+  const pending = new Set(ctx.play.cachedApprovals().map((a) => a.approvalId));
+  const r = ctx.play.memory.resolve(said, ["approval"], (e) =>
+    pending.size > 0 ? pending.has(e.id) : e.state === "pending",
+  );
+  if (r.ok)
+    return {
+      id: r.entry.id,
+      title: r.entry.title,
+      resolvedFrom: r.via === "words" ? "words" : "conversation",
+    };
+  if (!said && r.options.length === 0) return { none: true };
+  return clarify(r.question, r.options);
+}
+
+/** `resolvedFrom` and what it resolved to, so the model can say which one it took. */
+const resolvedNote = (p: Picked) =>
+  "resolvedFrom" in p && p.resolvedFrom
+    ? { resolvedFrom: p.resolvedFrom, ...(p.title ? { resolvedTo: say(p.title, 80) } : null) }
+    : null;
+
+/** An objective id, or the result to return instead (a question, or "which one?"). */
+function objectiveOr(p: Picked): string | ToolResult {
+  if ("ask" in p) return p.ask;
+  if ("none" in p) return NEED_OBJECTIVE;
+  if ("proposalId" in p)
+    return good({
+      done: false,
+      notStarted: true,
+      say: `${say(p.title ?? "That", 80)} is still only DAVE's recommendation; ask EZ Coder for a plan first.`,
+      next: "Offer plan_backlog_item.",
+    });
+  return p.id;
 }
 
 const NEED_OBJECTIVE = good({
@@ -231,6 +343,21 @@ const NEED_OBJECTIVE = good({
   question: "Which piece of work do you mean?",
   next: "Call work_status to list them.",
 });
+
+const NEED_APPROVAL = good({
+  done: false,
+  needsClarification: true,
+  question: "Which request do you mean?",
+  next: "Call list_waiting to hear them.",
+});
+
+/** A confirmation question also says which work the words resolved to. */
+function withNote(result: ToolResult, picked: Picked): ToolResult {
+  const note = resolvedNote(picked);
+  if (!note || !result.ok || typeof result.output !== "object" || result.output === null)
+    return result;
+  return { ...result, output: { ...(result.output as Record<string, unknown>), ...note } };
+}
 
 export function planView(o: PlayObjectiveRec) {
   const keyTitle = new Map(o.jobs.map((j) => [j.key ?? j.jobId, j.title]));
@@ -296,13 +423,17 @@ export async function runPlayTool(
   const { play } = ctx;
   switch (name) {
     case "plan_backlog_item": {
-      let id = await objectiveId(args, ctx);
-      const given = text(args, "objectiveId", 120);
+      const picked = pickObjective(args, ctx, { proposals: true });
+      if ("ask" in picked) return picked.ask;
+      let id = "id" in picked ? picked.id : undefined;
       // A DAVE objective not yet with EZ Coder: ask for a plan first (read-only).
-      if (given && id === given && /^[a-f0-9]{16}$/.test(given)) {
+      const daveId =
+        "proposalId" in picked ? picked.proposalId : id && DAVE_ID.test(id) ? id : undefined;
+      if (daveId) {
         if (!ctx.dave) return fail("DAVE is turned off.");
-        const p = await fetchProposal(ctx.dave, given);
+        const p = await fetchProposal(ctx.dave, daveId);
         if (!p.ok) return good({ done: false, stale: !!p.notFound, say: say(p.say) });
+        play.memory.proposal(p.value);
         if (!p.value.executable)
           return good({
             done: false,
@@ -322,10 +453,12 @@ export async function runPlayTool(
       if (!id) return NEED_OBJECTIVE;
       const o = await play.objective(id);
       if (!o.ok) return failure(o);
+      play.memory.mention("objective", id);
       const view = planView(o.value);
       const ready = o.value.state === "awaiting_approval";
       return good({
         ...view,
+        ...resolvedNote(picked),
         say: ready
           ? `${view.jobs.length} ${view.jobs.length === 1 ? "job" : "jobs"} across ${view.projects.join(", ")}. Start it?`
           : o.value.state === "planning"
@@ -336,11 +469,13 @@ export async function runPlayTool(
     }
 
     case "start_planned_work": {
-      const id = await objectiveId(args, ctx);
-      if (!id) return NEED_OBJECTIVE;
+      const picked = pickObjective(args, ctx);
+      const id = objectiveOr(picked);
+      if (typeof id !== "string") return id;
+      play.memory.mention("objective", id);
       const r = await play.authorize(id, operator(args));
       const stop = gate(r);
-      if (stop || !r.ok) return stop ?? fail("It couldn't start.");
+      if (stop || !r.ok) return withNote(stop ?? fail("It couldn't start."), picked);
       return good({
         started: true,
         objectiveId: id,
@@ -351,11 +486,14 @@ export async function runPlayTool(
     }
 
     case "work_status": {
-      const id = text(args, "objectiveId", 120) ? await objectiveId(args, ctx) : undefined;
-      if (id) {
+      if (text(args, "objectiveId", 200) || text(args, "ref", 200)) {
+        const picked = pickObjective(args, ctx, { proposals: true });
+        const id = objectiveOr(picked);
+        if (typeof id !== "string") return id;
         const o = await play.objective(id);
         if (!o.ok) return failure(o);
-        return good(statusView(o.value));
+        play.memory.mention("objective", id);
+        return good({ ...statusView(o.value), ...resolvedNote(picked) });
       }
       const list = await play.objectives();
       if (!list.ok) return failure(list);
@@ -373,17 +511,21 @@ export async function runPlayTool(
     }
 
     case "answer_play_approval": {
-      const approvalId = text(args, "approvalId", 120);
       const decision =
         args.decision === "approve" ? "approve" : args.decision === "deny" ? "deny" : undefined;
-      if (!approvalId) return fail("approvalId is required.");
       if (!decision) return fail("decision must be approve or deny.");
+      const picked = pickApproval(args, ctx);
+      if ("ask" in picked) return picked.ask;
+      if (!("id" in picked)) return NEED_APPROVAL;
+      const approvalId = picked.id;
+      play.memory.mention("approval", approvalId);
       const r = await play.answer(approvalId, decision, operator(args), text(args, "answer", 500));
       const stop = gate(r);
-      if (stop || !r.ok) return stop ?? fail("It couldn't be answered.");
+      if (stop || !r.ok) return withNote(stop ?? fail("It couldn't be answered."), picked);
       return good({
         answered: decision,
         approvalId,
+        ...resolvedNote(picked),
         say:
           decision === "approve"
             ? "Approved."
@@ -392,8 +534,10 @@ export async function runPlayTool(
     }
 
     case "control_work": {
-      const id = await objectiveId(args, ctx);
-      if (!id) return NEED_OBJECTIVE;
+      const picked = pickObjective(args, ctx);
+      const id = objectiveOr(picked);
+      if (typeof id !== "string") return id;
+      play.memory.mention("objective", id);
       const raw = text(args, "action", 20);
       const action: ControlAction | undefined =
         raw === "cancel" || raw === "pause" || raw === "resume"
@@ -404,22 +548,26 @@ export async function runPlayTool(
       if (!action) return fail("action must be cancel, pause, resume or retry.");
       const r = await play.control(id, action, operator(args), text(args, "jobId", 120));
       const stop = gate(r);
-      if (stop || !r.ok) return stop ?? fail("That didn't go through.");
+      if (stop || !r.ok) return withNote(stop ?? fail("That didn't go through."), picked);
       return good({ done: true, action: raw, objectiveId: id, stage: stageOf(r.value) });
     }
 
     case "expand_scope": {
-      const approvalId = text(args, "approvalId", 120);
-      if (!approvalId) return fail("approvalId is required.");
+      const picked = pickApproval(args, ctx);
+      if ("ask" in picked) return picked.ask;
+      if (!("id" in picked)) return NEED_APPROVAL;
+      const approvalId = picked.id;
+      play.memory.mention("approval", approvalId);
       const r = await play.expandScope(approvalId, operator(args));
       const stop = gate(r);
-      if (stop || !r.ok) return stop ?? fail("That didn't go through.");
+      if (stop || !r.ok) return withNote(stop ?? fail("That didn't go through."), picked);
       return good({ done: true, approvalId, say: "Scope widened." });
     }
 
     case "show_evidence": {
-      const id = await objectiveId(args, ctx);
-      if (!id) return NEED_OBJECTIVE;
+      const id = objectiveOr(pickObjective(args, ctx));
+      if (typeof id !== "string") return id;
+      play.memory.mention("objective", id);
       const o = await play.objective(id);
       if (!o.ok) return failure(o);
       const artifacts = o.value.artifacts.slice(0, 20);
@@ -437,11 +585,13 @@ export async function runPlayTool(
     }
 
     case "verify_work": {
-      const id = await objectiveId(args, ctx);
-      if (!id) return NEED_OBJECTIVE;
+      const picked = pickObjective(args, ctx);
+      const id = objectiveOr(picked);
+      if (typeof id !== "string") return id;
+      play.memory.mention("objective", id);
       const r = await play.verify(id, operator(args));
       const stop = gate(r);
-      if (stop || !r.ok) return stop ?? fail("That didn't go through.");
+      if (stop || !r.ok) return withNote(stop ?? fail("That didn't go through."), picked);
       return good({
         verified: true,
         objectiveId: id,
@@ -489,7 +639,9 @@ async function recommendationsOf(ctx: PlayToolContext) {
       const p = readProposal(raw);
       if (!p) return [];
       ctx.play.auth.sawProposal(p, new Date().toISOString());
-      if (ctx.play.auth.proposal(p.proposalId, p.revision)?.objectiveId) return [];
+      const linked = ctx.play.auth.proposal(p.proposalId, p.revision)?.objectiveId;
+      ctx.play.memory.proposal(p, linked);
+      if (linked) return [];
       return [
         {
           objectiveId: p.proposalId,

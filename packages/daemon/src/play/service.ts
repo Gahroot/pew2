@@ -34,6 +34,7 @@ import {
   type PlayResult,
 } from "./client.js";
 import { launcherStart, realLauncherDeps } from "./launcher.js";
+import { PlayMemory } from "./memory.js";
 import { mintGrant, type Grant, type GrantKind, type GrantVia } from "./grants.js";
 import { PlayWatcher, type PlayUpdate } from "./sync.js";
 import {
@@ -90,6 +91,8 @@ export interface PlayOpsDeps {
   confirm?: ConfirmationTokens;
   now?: () => number;
   watcher?: { minRetryMs?: number; maxRetryMs?: number };
+  /** What "the billing one" means across calls and restarts; in memory when absent. */
+  memory?: PlayMemory;
 }
 
 /** How long an operator's request waits for Play to come up before hearing "starting it". */
@@ -180,6 +183,7 @@ export class PlayOps {
   readonly auth: AuthStore;
   readonly watcher: PlayWatcher;
   readonly confirm: ConfirmationTokens;
+  readonly memory: PlayMemory;
   private readonly now: () => number;
   private autostart = false;
 
@@ -188,11 +192,15 @@ export class PlayOps {
     this.auth = deps.auth;
     this.confirm = deps.confirm ?? new ConfirmationTokens();
     this.now = deps.now ?? Date.now;
+    this.memory = deps.memory ?? PlayMemory.memory(this.now);
     this.watcher = new PlayWatcher({
       client: deps.client,
       auth: deps.auth,
       onUpdate: (u) => this.onUpdate(u),
-      onSnapshot: () => this.deps.emit?.(this.stateMessage()),
+      onSnapshot: () => {
+        this.rememberSnapshot();
+        this.deps.emit?.(this.stateMessage());
+      },
       autostart: () => this.autostart,
       ...deps.watcher,
     });
@@ -219,9 +227,11 @@ export class PlayOps {
       callWaitMs: CALL_WAIT_MS,
     });
     const auth = await AuthStore.open(join(opts.dataDir, "play-auth.json"));
+    const memory = await PlayMemory.open(join(opts.dataDir, "play-memory.json"), opts.now);
     return new PlayOps({
       client,
       auth,
+      memory,
       ...(opts.emit ? { emit: opts.emit } : null),
       ...(opts.notify ? { notify: opts.notify } : null),
       ...(opts.now ? { now: opts.now } : null),
@@ -253,6 +263,25 @@ export class PlayOps {
   async stop(): Promise<void> {
     await this.watcher.stop();
     await this.auth.flush();
+    await this.memory.flush();
+  }
+
+  private keepObjective(o: PlayObjectiveRec): void {
+    this.watcher.putObjective(o);
+    this.memory.objective(o);
+  }
+
+  private keepApproval(a: PlayApprovalRec): void {
+    this.watcher.putApproval(a);
+    this.memory.approval(a);
+  }
+
+  /** After a reconcile: everything Play shows is remembered; approvals it no longer lists are settled. */
+  private rememberSnapshot(): void {
+    for (const o of this.watcher.objectiveList()) this.memory.objective(o);
+    const pending = this.watcher.pendingApprovals();
+    for (const a of pending) this.memory.approval(a);
+    this.memory.settleApprovals(new Set(pending.map((a) => a.approvalId)));
   }
 
   // ---- reads -------------------------------------------------------------------
@@ -267,7 +296,7 @@ export class PlayOps {
     if (!r.ok) return r;
     const o = readObjective(r.value);
     if (!o) return fail("error");
-    this.watcher.putObjective(o);
+    this.keepObjective(o);
     return { ok: true, value: o };
   }
 
@@ -278,7 +307,7 @@ export class PlayOps {
       const o = readObjective(raw);
       return o ? [o] : [];
     });
-    for (const o of list) this.watcher.putObjective(o);
+    for (const o of list) this.keepObjective(o);
     return { ok: true, value: list };
   }
 
@@ -289,7 +318,7 @@ export class PlayOps {
       const a = readApproval(raw);
       return a && a.state === "pending" ? [a] : [];
     });
-    for (const a of list) this.watcher.putApproval(a);
+    for (const a of list) this.keepApproval(a);
     return { ok: true, value: list };
   }
 
@@ -387,7 +416,8 @@ export class PlayOps {
     const o = readObjective(r.value);
     if (!o) return fail("error");
     this.auth.linkObjective(proposal.proposalId, proposal.revision, o.objectiveId);
-    this.watcher.putObjective(o);
+    this.memory.proposal(proposal, o.objectiveId);
+    this.keepObjective(o);
     return { ok: true, value: o };
   }
 
@@ -687,7 +717,7 @@ export class PlayOps {
       readObjective(r.value) ??
       (await this.objective(objectiveId).then((x) => (x.ok ? x.value : undefined)));
     if (!o) return fail("error");
-    this.watcher.putObjective(o);
+    this.keepObjective(o);
     this.deps.emit?.(this.stateMessage());
     return { ok: true, value: o };
   }
@@ -699,14 +729,14 @@ export class PlayOps {
   ): PlayResult<PlayApprovalRec> {
     if (!r.ok) {
       if (r.reason === "not_pending" || r.reason === "expired")
-        this.watcher.putApproval({ ...a, state: r.reason });
+        this.keepApproval({ ...a, state: r.reason });
       return r;
     }
     const after = readApproval(r.value) ?? {
       ...a,
       state: decision === "approve" ? "approved" : "denied",
     };
-    this.watcher.putApproval(after);
+    this.keepApproval(after);
     this.deps.emit?.(this.stateMessage());
     return { ok: true, value: after };
   }
@@ -757,6 +787,12 @@ export class PlayOps {
   }
 
   private onUpdate(u: PlayUpdate): void {
+    if (u.objective) this.memory.objective(u.objective);
+    if (u.approval) this.memory.approval(u.approval);
+    else if (u.event.approvalId && u.event.type !== "approval.requested")
+      this.memory.settleApprovals(
+        new Set(this.watcher.pendingApprovals().map((a) => a.approvalId)),
+      );
     this.deps.emit?.({
       t: "play.event",
       event: {
