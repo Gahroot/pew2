@@ -45,7 +45,7 @@ import pkg from "../../package.json" with { type: "json" };
 export const CURRENT_VERSION = (pkg as { version: string }).version;
 
 /** Where releases are published. `install.sh` resolves the same repository. */
-export const RELEASE_API_URL = "https://api.github.com/repos/KenKaiii/pew2/releases/latest";
+export const RELEASE_API_URL = "https://api.github.com/repos/Gahroot/pew2/releases/latest";
 
 /**
  * How long to wait on GitHub before giving up.

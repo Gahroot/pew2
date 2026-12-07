@@ -314,12 +314,12 @@ test("asset names match what the release workflow publishes", () => {
 
 test("a pinned version reads from its tag, and no version from latest", () => {
   expect(assetUrl("pew2-darwin-arm64", "0.9.18")).toBe(
-    "https://github.com/KenKaiii/pew2/releases/download/v0.9.18/pew2-darwin-arm64",
+    "https://github.com/Gahroot/pew2/releases/download/v0.9.18/pew2-darwin-arm64",
   );
   // A tag already carrying its v must not become vv0.9.18.
   expect(assetUrl("pew2-darwin-arm64", "v0.9.18")).toContain("/download/v0.9.18/");
   expect(assetUrl("pew2-darwin-arm64")).toBe(
-    "https://github.com/KenKaiii/pew2/releases/latest/download/pew2-darwin-arm64",
+    "https://github.com/Gahroot/pew2/releases/latest/download/pew2-darwin-arm64",
   );
 });
 

@@ -1,6 +1,6 @@
 # pew2 installer for Windows.
 #
-#   irm https://raw.githubusercontent.com/KenKaiii/pew2/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/Gahroot/pew2/main/install.ps1 | iex
 #
 # Downloads one self-contained executable. No Node, no Bun, no git clone - the
 # runtime is compiled in, which is the point: someone who installed the phone
@@ -11,7 +11,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$Repo = 'KenKaiii/pew2'
+$Repo = 'Gahroot/pew2'
 # LOCALAPPDATA rather than Program Files: no administrator prompt, and it is a
 # per-user install, which is what this is.
 $InstallDir = if ($env:PEW2_INSTALL_DIR) { $env:PEW2_INSTALL_DIR } else { "$env:LOCALAPPDATA\pew2" }

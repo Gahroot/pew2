@@ -2,7 +2,7 @@
 #
 # pew2 installer for macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/KenKaiii/pew2/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Gahroot/pew2/main/install.sh | sh
 #
 # Downloads one self-contained binary. No Node, no Bun, no git clone. The
 # runtime is compiled into the executable, which is the whole point: someone who
@@ -18,7 +18,7 @@
 
 set -eu
 
-REPO="KenKaiii/pew2"
+REPO="Gahroot/pew2"
 # ~/.local/bin rather than /usr/local/bin: no sudo, and it is on PATH by default
 # on most systems. PEW2_INSTALL_DIR overrides for anyone who wants elsewhere.
 INSTALL_DIR="${PEW2_INSTALL_DIR:-$HOME/.local/bin}"

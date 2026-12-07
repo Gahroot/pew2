@@ -51,7 +51,7 @@ import { isCompiled, supervisorInstalled as serviceInstalled } from "../cli/serv
 import { CURRENT_VERSION } from "./check.js";
 
 /** Where releases are published. `install.sh` resolves the same repository. */
-const REPO = "KenKaiii/pew2";
+const REPO = "Gahroot/pew2";
 
 /**
  * How long to wait on a download before giving up.
