@@ -138,7 +138,7 @@ const parse = (raw: Record<string, unknown>) => {
 };
 
 test("the file location matches ezcoder's hashPath and honours EZ_GOALS_BASE", () => {
-  expect(goalRunsBase({}, "/home/u")).toBe("/home/u/.ezcoder/goals/projects");
+  expect(goalRunsBase({}, "/home/u")).toBe(join("/home/u", ".ezcoder", "goals", "projects"));
   expect(goalRunsBase({ EZ_GOALS_BASE: "/x" }, "/home/u")).toBe("/x");
   const hash = createHash("sha256").update("/Users/groot/cliporous").digest("hex").slice(0, 16);
   expect(goalRunsFile("/b", "/Users/groot/cliporous/")).toBe(`/b/${hash}/goals.json`);

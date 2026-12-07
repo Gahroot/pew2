@@ -168,7 +168,7 @@ test("AuthStore persists cursor, proposals, grants and tap nonces owner-only", a
   expect(a.useTapNonce("n1")).toBe(true);
   expect(a.useTapNonce("n1")).toBe(false);
   await a.flush();
-  expect((await stat(path)).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") expect((await stat(path)).mode & 0o777).toBe(0o600);
   const b = await AuthStore.open(path);
   expect(b.cursor).toBe(5);
   expect(b.proposals()).toHaveLength(1);
@@ -180,7 +180,9 @@ test("AuthStore persists cursor, proposals, grants and tap nonces owner-only", a
 // ---- client ------------------------------------------------------------------
 
 test("playConfig: default path, overrides and off switch", () => {
-  expect(playConfig({}, "/home/u").serviceFile).toBe("/home/u/.ezcoder/play/service.json");
+  expect(playConfig({}, "/home/u").serviceFile).toBe(
+    join("/home/u", ".ezcoder", "play", "service.json"),
+  );
   expect(playConfig({ PEW2_PLAY_SERVICE_FILE: "/x/s.json" }, "/home/u").serviceFile).toBe(
     "/x/s.json",
   );
@@ -245,7 +247,7 @@ test("client: pairs once, stores the key 0600, and re-pairs on a lost key", asyn
   const key = await client.grantKey();
   expect(key.ok).toBe(true);
   const keyFile = join(dir, "data", "play-operator.json");
-  expect((await stat(keyFile)).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") expect((await stat(keyFile)).mode & 0o777).toBe(0o600);
   expect(JSON.parse(await readFile(keyFile, "utf8")).key).toBe(
     Buffer.from(fake.key!).toString("hex"),
   );

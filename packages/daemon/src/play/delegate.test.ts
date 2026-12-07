@@ -104,7 +104,10 @@ test("delegate on an unknown or malformed objective says stale and plans nothing
   expect(k.fake.objectives.size).toBe(0);
 });
 
-test("delegate matches DAVE's realpath targets to a symlinked registry path", async () => {
+// Directory symlinks need admin rights or junctions on Windows; realpath matching is exercised on POSIX.
+const posixTest = process.platform === "win32" ? test.skip : test;
+
+posixTest("delegate matches DAVE's realpath targets to a symlinked registry path", async () => {
   const root = await mkdtemp(join(tmpdir(), "pew2-real-"));
   await mkdir(join(root, "real", "billing-api"), { recursive: true });
   await symlink(join(root, "real"), join(root, "link"));
