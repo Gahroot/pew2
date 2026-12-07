@@ -165,6 +165,12 @@ interface ExpoMessage<Data = { sessionId: string; kind: NoticeKind }> {
   channelId?: string;
   /** iOS: the icon's badge, absolute rather than an increment. */
   badge?: number;
+  /** Replaces a banner with the same id (iOS) / coalesces in transit (Android). */
+  collapseId?: string;
+  /** Android: replaces an already-displayed banner with the same tag. */
+  tag?: string;
+  /** Groups banners (iOS `thread-id`). */
+  threadId?: string;
   /**
    * iOS: wake the app's notification service extension, which folds the push
    * into the home-screen widget's snapshot. The banner itself is unchanged,
@@ -439,6 +445,10 @@ export interface PlayPush {
   objectiveId?: string;
   approvalId?: string;
   badge?: number;
+  /** Per objective: a newer push replaces the older banner (iOS) / in transit (Android). */
+  collapseId?: string;
+  /** Per objective: banners stack together. */
+  threadId?: string;
 }
 
 export type PlayPushMessage = ExpoMessage<{
@@ -468,6 +478,12 @@ export function playPushMessages(registry: PushRegistry, push: PlayPush): PlayPu
     sound: "default",
     ...(target.channelId ? { channelId: target.channelId } : null),
     ...(push.badge !== undefined ? { badge: push.badge } : null),
+    ...(push.collapseId ? { collapseId: push.collapseId.slice(0, 64) } : null),
+    ...(push.threadId ? { threadId: push.threadId.slice(0, 64) } : null),
+    // Android replaces an already-shown banner only by tag.
+    ...(push.collapseId && target.platform === "android"
+      ? { tag: push.collapseId.slice(0, 64) }
+      : null),
     ...(target.platform === "ios" ? { mutableContent: true } : null),
     priority: "high",
   }));

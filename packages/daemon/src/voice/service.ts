@@ -305,7 +305,7 @@ export class VoiceService {
   }
 
   /** Play news to every call in progress, spoken at the next pause. */
-  notePlay(notice: PlayNotice): void {
+  notePlay(notice: Pick<PlayNotice, "title" | "body"> & { kind: string }): void {
     if (!this.deps.note) return;
     for (const callId of this.liveCalls()) {
       try {

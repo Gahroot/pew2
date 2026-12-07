@@ -33,6 +33,7 @@ import type { wire } from "@pew2/protocol";
 import { DaemonConnectSession } from "./daemon/connect-session.js";
 import { pushPlayNotice, pushVoiceRing } from "./push.js";
 import { PlayOps } from "./play/service.js";
+import { PlayNotifier } from "./play/notices.js";
 import { VoiceController } from "./voice/controller.js";
 import { voicePaths } from "./voice/credentials.js";
 import { ThreadStore, threadKey } from "./voice/threads.js";
@@ -1014,14 +1015,20 @@ export class Daemon extends DaemonConnectSession {
    */
   private async startPlay(): Promise<PlayOps | undefined> {
     try {
+      // Coalesced per objective, capped per hour, badge = pending Play approvals.
+      const notifier = new PlayNotifier({
+        deliver: (delivery) => {
+          void pushPlayNotice(this.pushTargets, delivery);
+          this.voiceReady?.notePlay(delivery);
+        },
+        badge: () => this.voiceReady?.play?.cachedApprovals().length,
+      });
+      this.playNotifier = notifier;
       return await PlayOps.create({
         dataDir: dirname(userProvidersDir(this.env)),
         env: this.env,
         emit: (message) => this.send(message),
-        notify: (notice) => {
-          void pushPlayNotice(this.pushTargets, notice);
-          this.voiceReady?.notePlay(notice);
-        },
+        notify: (notice) => notifier.add(notice),
       });
     } catch (error) {
       console.error("[play] could not start:", error);
@@ -1030,6 +1037,7 @@ export class Daemon extends DaemonConnectSession {
   }
 
   private playKeepRunning = false;
+  private playNotifier?: PlayNotifier;
 
   /**
    * Keep EZ Coder Play running and its event stream open from daemon start,
@@ -1111,6 +1119,7 @@ export class Daemon extends DaemonConnectSession {
 
   closeAll() {
     this.voiceStopped = true;
+    this.playNotifier?.dispose();
     this.desk?.stop();
     this.desk = undefined;
     this.voiceController?.stop();

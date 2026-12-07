@@ -76,6 +76,8 @@ export interface PlayNotice {
   body: string;
   objectiveId?: string;
   approvalId?: string;
+  /** The objective's title, for a summary of several notices. */
+  work?: string;
 }
 
 export interface PlayOpsDeps {
@@ -931,6 +933,7 @@ export function noticeFor(u: PlayUpdate): PlayNotice | undefined {
   const ids = {
     ...(event.objectiveId ? { objectiveId: event.objectiveId } : null),
     ...(event.approvalId ? { approvalId: event.approvalId } : null),
+    ...(objective?.title ? { work: speakable(objective.title, 80) } : null),
   };
   if (event.type === "approval.requested") {
     const kind =
