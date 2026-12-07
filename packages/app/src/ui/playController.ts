@@ -11,6 +11,7 @@
  * does not know these frames. Expo-free, bun-tested.
  */
 import { wire } from "@pew2/protocol";
+import { createAssembler } from "../voice/artifactChunks";
 import {
   answerFrame,
   emptyPlayStore,
@@ -72,6 +73,8 @@ export function createPlayController(deps: PlayDeps) {
   let artifactOrder: string[] = [];
   /** requestId -> artifactId. */
   const fetching = new Map<string, string>();
+  /** Parts of larger files, until each is whole. */
+  const assembler = createAssembler();
 
   const view = (): WorkView => ({
     store,
@@ -155,7 +158,9 @@ export function createPlayController(deps: PlayDeps) {
       const held = artifacts[artifactId];
       if (held && held.status !== "failed") return;
       const requestId = `art-${newId()}`;
-      const sent = deps.send({ t: "play.artifact", requestId, artifactId });
+      // `chunked`: this app reassembles files sent in parts (up to 25 MB);
+      // an older daemon ignores it and sends one frame.
+      const sent = deps.send({ t: "play.artifact", requestId, artifactId, chunked: true });
       if (sent) fetching.set(requestId, artifactId);
       artifacts = {
         ...artifacts,
@@ -191,6 +196,7 @@ export function createPlayController(deps: PlayDeps) {
         for (const artifactId of fetching.values()) delete next[artifactId];
         artifacts = next;
         fetching.clear();
+        assembler.clear();
       }
       publish();
     },
@@ -201,6 +207,7 @@ export function createPlayController(deps: PlayDeps) {
       errors = {};
       syncAsked = false;
       fetching.clear();
+      assembler.clear();
       artifacts = {};
       artifactOrder = [];
       store = reducePlay(store, { type: "clear" });
@@ -237,16 +244,19 @@ export function createPlayController(deps: PlayDeps) {
           const d = parsed.data;
           const artifactId = fetching.get(d.requestId);
           if (artifactId === undefined || artifactId !== d.artifactId) return;
+          const whole = assembler.add(d.requestId, d.ok && !d.data ? { ...d, ok: false } : d);
+          // Parts still missing: the card keeps its spinner.
+          if (whole.status === "partial") return;
           fetching.delete(d.requestId);
           const entry: ArtifactEntry =
-            d.ok && d.data
+            whole.status === "ok"
               ? {
                   status: "ok",
-                  mimeType: d.mimeType ?? "application/octet-stream",
-                  ...(d.name ? { name: d.name } : null),
-                  data: d.data,
+                  mimeType: whole.mimeType,
+                  ...(whole.name ? { name: whole.name } : null),
+                  data: whole.data,
                 }
-              : { status: "failed", error: d.error ?? "Your computer couldn't send that file." };
+              : { status: "failed", error: whole.error };
           artifacts = { ...artifacts, [artifactId]: entry };
           const drop = evictArtifacts(artifacts, artifactOrder);
           if (drop.length) {

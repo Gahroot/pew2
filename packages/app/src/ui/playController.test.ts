@@ -172,7 +172,9 @@ test("artifacts: fetched once, answered to the asker, failures retried, lost fet
   });
   c.loadArtifact("art_1");
   c.loadArtifact("art_1");
-  expect(sent).toEqual([{ t: "play.artifact", requestId: "art-1", artifactId: "art_1" }]);
+  expect(sent).toEqual([
+    { t: "play.artifact", requestId: "art-1", artifactId: "art_1", chunked: true },
+  ]);
   expect(view()?.artifacts.art_1).toEqual({ status: "loading" });
   // A reply naming another artifact for the same request is ignored.
   c.handleMessage({
@@ -208,7 +210,12 @@ test("artifacts: fetched once, answered to the asker, failures retried, lost fet
   });
   expect(view()?.artifacts.art_2).toEqual({ status: "failed", error: "Too big." });
   c.loadArtifact("art_2");
-  expect(sent.at(-1)).toEqual({ t: "play.artifact", requestId: "art-3", artifactId: "art_2" });
+  expect(sent.at(-1)).toEqual({
+    t: "play.artifact",
+    requestId: "art-3",
+    artifactId: "art_2",
+    chunked: true,
+  });
   c.reconnected();
   expect(view()?.artifacts.art_2).toBeUndefined();
   expect(view()?.artifacts.art_1?.status).toBe("ok");
@@ -282,4 +289,30 @@ test("an older daemon's snapshot (no questions field) leaves none", () => {
     { label: "Yes", value: "Yes" },
     { label: "No", value: "No" },
   ]);
+});
+
+test("a file sent in parts stays loading until whole, then lands as one entry", () => {
+  const { c, sent, view } = setup();
+  c.handleMessage({ t: "play.state", available: true, seq: 1, objectives: [], approvals: [] });
+  c.loadArtifact("art_9");
+  const requestId = (sent.at(-1) as { requestId: string }).requestId;
+  const frame = (part: number, data: string) => ({
+    t: "play.artifact",
+    requestId,
+    artifactId: "art_9",
+    ok: true,
+    mimeType: "video/mp4",
+    data,
+    part,
+    parts: 2,
+    size: 6,
+  });
+  c.handleMessage(frame(1, "BBBB"));
+  expect(view()?.artifacts.art_9).toEqual({ status: "loading" });
+  c.handleMessage(frame(0, "AAAA"));
+  expect(view()?.artifacts.art_9).toEqual({
+    status: "ok",
+    mimeType: "video/mp4",
+    data: "AAAABBBB",
+  });
 });

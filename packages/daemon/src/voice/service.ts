@@ -56,6 +56,7 @@ import { placeSpoken } from "./place.js";
 import type { PlayOps, PlayNotice } from "../play/service.js";
 import type { wire } from "@pew2/protocol";
 import { liveUpdateNote } from "./liveUpdates.js";
+import { artifactCap, artifactFrames } from "../play/artifactParts.js";
 import {
   checkScreenshot,
   deleteScreenshot,
@@ -291,8 +292,12 @@ export class VoiceService {
     return play.tapQuestion(message, deviceId);
   }
 
-  /** One evidence file's bytes for the phone that asked; never broadcast, never logged. */
-  async playArtifact(message: wire.PlayArtifactRequest): Promise<wire.PlayArtifactData> {
+  /**
+   * One evidence file's bytes for the phone that asked, never broadcast, never
+   * logged: one frame (≤ 8 MB), or parts up to 25 MB when the app said it
+   * reassembles them (`chunked`).
+   */
+  async playArtifact(message: wire.PlayArtifactRequest): Promise<wire.PlayArtifactData[]> {
     const base = {
       t: "play.artifact" as const,
       requestId: message.requestId,
@@ -300,20 +305,19 @@ export class VoiceService {
     };
     const play = this.deps.play;
     if (!play)
-      return { ...base, ok: false, error: "EZ Coder Play is turned off on this computer." };
-    const r = await play.artifact(message.artifactId);
-    if (!r.ok) return { ...base, ok: false, error: r.say.slice(0, 300) };
+      return [{ ...base, ok: false, error: "EZ Coder Play is turned off on this computer." }];
+    const chunked = message.chunked === true;
+    const r = await play.artifact(message.artifactId, artifactCap(chunked));
+    if (!r.ok) return [{ ...base, ok: false, error: r.say.slice(0, 300) }];
     const name = play
       .cachedObjectives()
       .flatMap((o) => o.artifacts)
       .find((a) => a.artifactId === message.artifactId)?.name;
-    return {
-      ...base,
-      ok: true,
-      mimeType: r.value.mimeType.slice(0, 100),
-      ...(name ? { name: name.slice(0, 200) } : null),
-      data: Buffer.from(r.value.bytes).toString("base64"),
-    };
+    return artifactFrames(
+      { ...base, mimeType: r.value.mimeType, ...(name ? { name } : null) },
+      r.value.bytes,
+      chunked,
+    );
   }
 
   /** Play approvals for `list_waiting`; empty when Play is off. */

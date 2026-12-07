@@ -12,7 +12,15 @@
  * Verifying is the Work card's button, not this sheet's: this is for looking.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { Image } from "expo-image";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { theme } from "../theme";
@@ -20,14 +28,17 @@ import { haptics } from "./haptics";
 import { Sheet } from "./Sheet";
 import { ImageViewer } from "./ImageViewer";
 import { shareArtifact } from "./artifactFile";
+import { previewLinks } from "../voice/artifactChunks";
 import {
   artifactShow,
   artifactsByJob,
+  base64Bytes,
   dataUri,
   evidenceItems,
   evidenceLines,
   reportText,
   stageOf,
+  utf8,
   type ArtifactEntry,
   type Basis,
   type PlayArtifact,
@@ -113,6 +124,41 @@ function ReportBody({ data }: { data: string }) {
   );
 }
 
+/** A preview artifact: its web links (http/https only), each opening in the browser. */
+function PreviewLinks({ data }: { data: string }) {
+  const links = useMemo(() => {
+    try {
+      return previewLinks(utf8(base64Bytes(data)));
+    } catch {
+      return [];
+    }
+  }, [data]);
+  const [error, setError] = useState<string | undefined>(undefined);
+  if (links.length === 0) return <Text style={styles.dim}>This preview has no web link.</Text>;
+  return (
+    <View style={styles.stack}>
+      {links.map((url) => (
+        <Pressable
+          key={url}
+          accessibilityRole="link"
+          accessibilityLabel={`Open ${url}`}
+          onPress={() => {
+            setError(undefined);
+            Linking.openURL(url).catch(() => setError("Couldn't open that link."));
+          }}
+          style={({ pressed }) => [styles.link, pressed && { opacity: 0.7 }]}
+        >
+          <Ionicons name="open-outline" size={16} color={theme.color.accent} />
+          <Text style={styles.linkText} numberOfLines={2}>
+            {url}
+          </Text>
+        </Pressable>
+      ))}
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+    </View>
+  );
+}
+
 function ArtifactRow({
   artifact,
   entry,
@@ -132,7 +178,9 @@ function ArtifactRow({
         ? "videocam-outline"
         : show === "text"
           ? "document-text-outline"
-          : "document-outline";
+          : show === "link"
+            ? "link-outline"
+            : "document-outline";
   const share = async (file: { mimeType: string; data: string }) => {
     setShareError(undefined);
     const result = await shareArtifact({ name: artifact.name, ...file });
@@ -196,6 +244,8 @@ function ArtifactRow({
         </>
       ) : show === "text" ? (
         <ReportBody data={entry.data} />
+      ) : show === "link" ? (
+        <PreviewLinks data={entry.data} />
       ) : (
         <View style={styles.stack}>
           <Text style={styles.dim}>
@@ -229,7 +279,7 @@ export function EvidenceSheet({
     const first = objective.artifacts.filter((a) => highlight?.includes(a.artifactId));
     const light = objective.artifacts.filter((a) => {
       const show = artifactShow(a);
-      return show === "image" || show === "text";
+      return show === "image" || show === "text" || show === "link";
     });
     return [...new Set([...first, ...light].map((a) => a.artifactId))].slice(0, AUTO_LOAD);
   }, [objective, highlight]);
@@ -348,6 +398,8 @@ const styles = StyleSheet.create({
   scrollContent: { gap: theme.space(4), paddingBottom: theme.space(6) },
   stack: { gap: theme.space(2) },
   row: { flexDirection: "row", alignItems: "center", gap: theme.space(2) },
+  link: { flexDirection: "row", alignItems: "center", gap: theme.space(2), minHeight: 44 },
+  linkText: { flex: 1, color: theme.color.accent, fontSize: theme.font.small + 1 },
   title: { color: theme.color.text, fontSize: theme.font.title, fontWeight: "600" },
   stage: { fontSize: theme.font.small, fontWeight: "700" },
   dim: { color: theme.color.textDim, fontSize: theme.font.small },

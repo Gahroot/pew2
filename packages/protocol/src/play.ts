@@ -231,7 +231,23 @@ export const PlayAnswerResult = z.object({
 });
 export type PlayAnswerResult = z.output<typeof PlayAnswerResult>;
 
-/** Reply to a `play.artifact` request: the bytes, base64, capped like images. */
+/** Largest artifact sent as one frame (what every app understands). */
+export const ARTIFACT_SINGLE_MAX_BYTES = 8 * 1024 * 1024;
+/** Largest artifact sent in parts, to an app that asked with `chunked: true`. */
+export const ARTIFACT_CHUNKED_MAX_BYTES = 25 * 1024 * 1024;
+/**
+ * Raw bytes per part. A multiple of 3, so each part's base64 has no padding
+ * and the parts' strings concatenate into the whole file's base64.
+ */
+export const ARTIFACT_CHUNK_BYTES = 3 * 512 * 1024;
+
+/**
+ * Reply to a `play.artifact` request: the bytes, base64. One frame (≤ 8 MB)
+ * unless the app asked with `chunked: true`; then a larger file (≤ 25 MB)
+ * comes as `parts` frames with the same `requestId`, `part` 0..parts-1, each
+ * `data` the base64 of `ARTIFACT_CHUNK_BYTES` raw bytes (the last shorter),
+ * and `size` the whole file's bytes. Mime type and name ride on every part.
+ */
 export const PlayArtifactData = z.object({
   t: z.literal("play.artifact"),
   requestId: z.string().max(100),
@@ -241,6 +257,10 @@ export const PlayArtifactData = z.object({
   name: text(200).optional(),
   data: z.string().optional(),
   error: text(300).optional(),
+  /** Chunked reply: this frame's index, the number of frames, the file's total bytes. */
+  part: z.number().int().min(0).max(63).optional(),
+  parts: z.number().int().min(1).max(64).optional(),
+  size: z.number().int().min(0).max(ARTIFACT_CHUNKED_MAX_BYTES).optional(),
 });
 export type PlayArtifactData = z.output<typeof PlayArtifactData>;
 
@@ -296,6 +316,8 @@ export const PlayArtifactRequest = z.object({
   t: z.literal("play.artifact"),
   requestId: z.string().min(1).max(100),
   artifactId: id,
+  /** This app reassembles a reply in parts (up to 25 MB). Absent: an older app, one frame ≤ 8 MB. */
+  chunked: z.boolean().optional(),
 });
 export type PlayArtifactRequest = z.output<typeof PlayArtifactRequest>;
 

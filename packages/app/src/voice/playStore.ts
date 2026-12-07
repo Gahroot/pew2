@@ -601,7 +601,8 @@ export function evidenceItems(job: PlayJob): EvidenceItem[] {
   return [...criteria, ...checks];
 }
 
-export type ArtifactShow = "image" | "video" | "text" | "file";
+/** `link`: a preview (`text/uri-list`), shown as tappable web links. */
+export type ArtifactShow = "image" | "video" | "text" | "file" | "link";
 
 const TEXT_MIME = /^(text\/|application\/(json|xml|x-ndjson|yaml|x-yaml))/i;
 
@@ -611,6 +612,7 @@ export function artifactShow(
   fetchedMime?: string,
 ): ArtifactShow {
   const mime = (fetchedMime ?? artifact.mimeType ?? "").toLowerCase();
+  if (mime === "text/uri-list" || (!mime && artifact.kind === "preview")) return "link";
   if (mime.startsWith("image/")) return "image";
   if (mime.startsWith("video/")) return "video";
   if (mime === "text/html" || mime === "application/pdf") return "file";

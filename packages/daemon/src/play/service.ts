@@ -356,8 +356,8 @@ export class PlayOps {
     };
   }
 
-  async artifact(artifactId: string) {
-    return this.client.artifact(artifactId);
+  async artifact(artifactId: string, maxBytes?: number) {
+    return this.client.artifact(artifactId, maxBytes);
   }
 
   // ---- minting -------------------------------------------------------------------

@@ -455,7 +455,8 @@ export async function handleMessage(raw: string, ctx: HandlerContext): Promise<v
       }
 
       case "play.artifact": {
-        reply(await (await daemon.voiceTasks()).playArtifact(message));
+        // One frame, or the parts of a larger file in order, to this phone only.
+        for (const frame of await (await daemon.voiceTasks()).playArtifact(message)) reply(frame);
         break;
       }
 

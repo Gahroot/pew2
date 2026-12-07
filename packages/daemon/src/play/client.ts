@@ -479,7 +479,10 @@ export class PlayClient {
   }
 
   /** Raw bytes of one artifact, capped for a phone frame. */
-  async artifact(artifactId: string): Promise<PlayResult<{ bytes: Uint8Array; mimeType: string }>> {
+  async artifact(
+    artifactId: string,
+    maxBytes = MAX_ARTIFACT_BYTES,
+  ): Promise<PlayResult<{ bytes: Uint8Array; mimeType: string }>> {
     if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(artifactId)) return fail("not_found");
     const conn = await this.connection();
     if (!conn.ok) return conn;
@@ -498,7 +501,7 @@ export class PlayClient {
       await response.body?.cancel().catch(() => undefined);
       return fail("error", SAY.error, response.status);
     }
-    const bytes = await readCapped(response, MAX_ARTIFACT_BYTES);
+    const bytes = await readCapped(response, maxBytes);
     if (!bytes) return fail("refused", "That file is too large to send to the phone.");
     return {
       ok: true,
