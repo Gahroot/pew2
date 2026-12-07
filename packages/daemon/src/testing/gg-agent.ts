@@ -121,8 +121,8 @@ const app = agent({ name: "pew2-gg-test" })
     // (`<root>/projects`, never a goal) and one normal session.
     sessions: asEz
       ? [
-          { sessionId: "ez_goal_1", cwd: `${goalsRoot}/ship-it`, title: "coordinator" },
-          { sessionId: "ez_runs_1", cwd: `${goalsRoot}/projects`, title: "runs" },
+          { sessionId: "ez_goal_1", cwd: join(goalsRoot, "ship-it"), title: "coordinator" },
+          { sessionId: "ez_runs_1", cwd: join(goalsRoot, "projects"), title: "runs" },
           { sessionId: "ez_plain_1", cwd: process.env.PEW2_WORKSPACE ?? tmpdir(), title: "plain" },
         ]
       : process.env.GG_AGENT_DIR
