@@ -59,6 +59,8 @@ import { workspaceTitle } from "./contextDetails";
 import { TasksSheet } from "./ui/TasksSheet";
 import { ProjectDashboard } from "./ui/ProjectDashboard";
 import { useVoiceTasks } from "./ui/useVoiceTasks";
+import { usePlayWork } from "./ui/usePlayWork";
+import { playAttention } from "./voice/playStore";
 import { isRepeatLink, parseVoiceLink } from "./voice/deepLink";
 import { summarize } from "./voice/taskBoard";
 import { clearVoiceCursor } from "./preferences";
@@ -112,6 +114,7 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
   // listener; a ref breaks the cycle without re-creating either.
   const voiceFrame = useRef<(message: unknown) => void>(() => {});
   const tasksFrame = useRef<(message: unknown) => void>(() => {});
+  const playFrame = useRef<(message: unknown) => void>(() => {});
 
   // The relay identifies devices by this, and it must match the id baked into
   // the stored pairing URL or the two look like different clients.
@@ -129,6 +132,7 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
     onFrame: (message) => {
       voiceFrame.current(message);
       tasksFrame.current(message);
+      playFrame.current(message);
     },
   });
   // Every touch sound loaded up front, and each agent's voice once the agents
@@ -145,6 +149,10 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
   // Voice tasks: what calls with Pew started, on their own screen.
   const tasks = useVoiceTasks({ post: daemon.post, online: daemon.status === "online" });
   tasksFrame.current = tasks.onFrame;
+  // EZ Coder Play work: the Tasks screen's Work section (absent with an older daemon).
+  const work = usePlayWork({ post: daemon.post, online: daemon.status === "online", visible: tasks.sheetOpen });
+  playFrame.current = work.onFrame;
+  const [workFocusId, setWorkFocusId] = useState<string | undefined>(undefined);
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(() => __DEV__ && process.env.EXPO_PUBLIC_DEV_SHEET === "voice");
   // Development only: `EXPO_PUBLIC_DEV_SHEET=voice-chat` opens the newest
@@ -1253,7 +1261,7 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
         onTalkHold={talkVisible(voice.knowledge) ? talkSettings : undefined}
         talkArmed={talkArmed}
         onTasks={onHome ? tasks.open : undefined}
-        tasksNeedYou={summarize(tasks.view.store).attention > 0}
+        tasksNeedYou={summarize(tasks.view.store).attention > 0 || playAttention(work.view.store) > 0}
         sessionTitle={sessionTitle}
         inThread={inThread}
         holdingRestore={holdingRestore}
@@ -1437,6 +1445,7 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
       <ContextDetailsSheet visible={contextOpen} workspace={daemon.workspace} usage={daemon.usage} inConversation={daemon.sessionId !== undefined} onClose={closeContext} />
       <ConnectionSheet visible={connectionOpen} machineLabel={daemon.machineName ?? "Your computer"} machineRemote={pairing.remote} status={daemon.status} update={daemon.update} onClose={closeConnection} onUnpair={() => {
           tasks.clear();
+          work.clear();
           void clearVoiceCursor();
           onUnpair();
         }}
@@ -1512,7 +1521,10 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
         held={daemon.sessions.flatMap((session) =>
           session.permission ? [{ sessionId: session.id, requestId: session.permission.requestId, options: session.permission.options }] : [],
         )}
-        onClose={tasks.close}
+        onClose={() => {
+          tasks.close();
+          setWorkFocusId(undefined);
+        }}
         onCall={talkVisible(voice.knowledge) ? () => { tasks.close(); talk(); } : undefined}
         onAnswer={(sessionId, requestId, optionId, deny) => {
           if (daemon.permission?.requestId === requestId) answerPermission(requestId, optionId, deny);
@@ -1523,6 +1535,10 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
         onRemoveScreenshot={tasks.removeScreenshot}
         onSendScreenshot={tasks.sendScreenshot}
         onDismiss={tasks.view.store.canDismiss ? tasks.dismiss : undefined}
+        work={work.view}
+        onWorkTap={work.tap}
+        onWorkDismissError={work.dismissError}
+        workFocusId={workFocusId}
       />
       {/* After the Tasks sheet, not before: it opens from that sheet's Projects
           button, and a sheet earlier in the tree paints underneath it. */}

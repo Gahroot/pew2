@@ -78,7 +78,9 @@ test("unknown until the daemon sends play.state; an older daemon never shows Wor
   expect(playAttention(emptyPlayStore)).toBe(0);
   const s = reducePlay(emptyPlayStore, state({ seq: 3 }));
   expect(s.known).toBe(true);
-  expect(showWork(s)).toBe(true);
+  // Nothing in it yet: out of the way.
+  expect(showWork(s)).toBe(false);
+  expect(showWork(reducePlay(s, state({ approvals: [approval()] })))).toBe(true);
   // Play off or unreachable with nothing to show stays out of the way.
   const off = reducePlay(emptyPlayStore, state({ available: false, reason: "off" }));
   expect(showWork(off)).toBe(false);

@@ -334,14 +334,13 @@ export function playAttention(store: PlayStore): number {
   return n;
 }
 
-/** Whether the Tasks screen shows a Work section at all. */
+/**
+ * Whether the Tasks screen shows a Work section at all: only once the daemon
+ * has spoken Play (an older one never does) and there is something in it.
+ */
 export function showWork(store: PlayStore): boolean {
   if (!store.known) return false;
-  return (
-    store.available ||
-    Object.keys(store.objectives).length > 0 ||
-    Object.keys(store.approvals).length > 0
-  );
+  return Object.keys(store.objectives).length > 0 || Object.keys(store.approvals).length > 0;
 }
 
 export interface JobRow {

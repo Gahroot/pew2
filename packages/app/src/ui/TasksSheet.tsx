@@ -33,6 +33,9 @@ import type { VoiceStore } from "../voice/voiceStore";
 import type { VoiceTask } from "../voice/types";
 import type { PewMood } from "../pew/engineBody";
 import type { DismissRequest } from "./taskController";
+import { WorkSection } from "./WorkSection";
+import type { WorkView } from "./playController";
+import { playAttention, showWork, type Tap } from "../voice/playStore";
 
 interface Props {
   visible: boolean;
@@ -50,6 +53,13 @@ interface Props {
   onSendScreenshot?: (attachmentId: string, taskId: string) => void;
   /** Clears finished tasks. Absent when the computer's pew2 is too old to remember it. */
   onDismiss?: (request: DismissRequest) => void;
+  /** EZ Coder Play work. Hidden until the daemon has sent `play.state` (an older one never does). */
+  work?: WorkView;
+  onWorkTap?: (tap: Tap) => void;
+  onWorkDismissError?: (key: string) => void;
+  /** The objective a push or Pew pointed at. */
+  workFocusId?: string;
+  onWorkEvidence?: (objectiveId: string) => void;
 }
 
 const TONE: Record<Tone, string> = {
@@ -386,10 +396,18 @@ export function TasksSheet({
   onRemoveScreenshot,
   onSendScreenshot,
   onDismiss,
+  work,
+  onWorkTap,
+  onWorkDismissError,
+  workFocusId,
+  onWorkEvidence,
 }: Props) {
   const now = useNow(visible);
   const groups = groupTasks(store);
-  const counts = summarize(store);
+  const taskCounts = summarize(store);
+  const workShown = work !== undefined && onWorkTap !== undefined && showWork(work.store);
+  const workAttention = workShown ? playAttention(work.store) : 0;
+  const counts = { ...taskCounts, attention: taskCounts.attention + workAttention };
   // What the user opened or closed by hand; anything untouched follows the default.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const [showAllFinished, setShowAllFinished] = useState(false);
@@ -397,6 +415,18 @@ export function TasksSheet({
   const compact = useWindowDimensions().height < COMPACT_HEIGHT;
   const target = sendTarget(store.tasks);
   const agentColor = useAgentColor();
+
+  // Work goes above the tasks while it needs the operator, below them otherwise.
+  const workSection = () =>
+    work && onWorkTap ? (
+      <WorkSection
+        work={work}
+        onTap={onWorkTap}
+        onDismissError={onWorkDismissError ?? (() => {})}
+        focusId={workFocusId}
+        onEvidence={onWorkEvidence}
+      />
+    ) : null;
 
   return (
     <Sheet visible={visible} title="Tasks" onClose={onClose} tall>
@@ -429,7 +459,8 @@ export function TasksSheet({
               ))}
             </View>
           ) : null}
-          {groups.length === 0 ? (
+          {workShown && (workAttention > 0 || workFocusId) ? workSection() : null}
+          {groups.length === 0 && !workShown ? (
             <View style={styles.empty}>
               <Ionicons name="sparkles-outline" size={22} color={theme.color.textFaint} />
               <Text style={styles.emptyTitle}>No tasks yet</Text>
@@ -484,6 +515,7 @@ export function TasksSheet({
               </View>
             );
           })}
+          {workShown && !(workAttention > 0 || workFocusId) ? workSection() : null}
         </ScrollView>
 
         <View style={styles.footer}>

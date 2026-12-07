@@ -16,6 +16,9 @@
  *    `EXPO_PUBLIC_VOICE_TASK=g1|g2|g3` keeps just that one, because only the
  *    first card fits above the fold on a phone and a simulator can't scroll
  *    from the command line.
+ *  - `work`: EZ Coder Play work: a plan awaiting your OK, running work with a
+ *    risky approval (Approve takes two taps), and work claimed done with
+ *    observed evidence (Verify, Evidence).
  *
  *   EXPO_PUBLIC_HARNESS=TasksSheet EXPO_PUBLIC_VOICE=busy bun run harness
  *
@@ -34,6 +37,9 @@ import { ProjectDashboard } from "./ProjectDashboard";
 import { emptyStore, type VoiceStore } from "../voice/voiceStore";
 import type { VoiceTask } from "../voice/types";
 import type { ScreenshotCard } from "../voice/screenshots";
+import { wire } from "@pew2/protocol";
+import { emptyPlayStore, reducePlay } from "../voice/playStore";
+import type { WorkView } from "./playController";
 
 const SCENE = process.env.EXPO_PUBLIC_VOICE ?? "empty";
 /** Optional: show only this task of the `goals` scene. */
@@ -104,6 +110,68 @@ const SCREENSHOTS: ScreenshotCard[] = [
   { key: "r1", name: "Screen Recording.mov", status: "failed", error: "Only pictures can be sent to voice: a PNG, JPEG, HEIC, GIF or WebP screenshot.", sentTo: [] },
 ];
 
+const job = (jobId: string, title: string, project: string, state: string, extra: Record<string, unknown> = {}) =>
+  wire.PlayJob.parse({ jobId, key: jobId, title, project, state, ...extra });
+
+const WORK: WorkView = {
+  store: reducePlay(emptyPlayStore, {
+    type: "state",
+    message: wire.PlayStateMessage.parse({
+      t: "play.state",
+      available: true,
+      seq: 12,
+      objectives: [
+        {
+          objectiveId: "po_plan",
+          title: "Send invoice reminders a week before due date",
+          state: "awaiting_approval",
+          stage: "plan ready, not authorized",
+          planHash: "ph",
+          projects: ["billing-api", "acme-storefront"],
+          jobs: [job("api", "Add reminder schedule endpoint", "billing-api", "planned"), job("web", "Show reminder setting", "acme-storefront", "planned", { dependsOn: ["api"] })],
+          risks: ["Touches the billing cron"],
+          humanOnly: ["Tell the client the reminders are live"],
+        },
+        {
+          objectiveId: "po_run",
+          title: "Fix the login redirect loop",
+          state: "blocked",
+          stage: "blocked",
+          projects: ["acme-storefront"],
+          jobs: [job("fix", "Fix the redirect", "acme-storefront", "blocked")],
+        },
+        {
+          objectiveId: "po_done",
+          title: "Speed up the dashboard query",
+          state: "completed",
+          stage: "claimed done, observed, not verified",
+          evidenceHash: "eh",
+          projects: ["billing-api"],
+          jobs: [job("q", "Add the index", "billing-api", "completed", { evidence: { commits: 2, changedFiles: 3, branch: "play/po_done/q", checksObserved: 2, checksObservedPassed: 2, criteriaClaimedPass: 2, criteriaTotal: 2 } })],
+          artifacts: [{ artifactId: "art_1", kind: "image", name: "dashboard.png", mimeType: "image/png", jobId: "q" }],
+        },
+      ],
+      approvals: [
+        {
+          approvalId: "pa_push",
+          kind: "risky",
+          objectiveId: "po_run",
+          project: "acme-storefront",
+          summary: "Push the fix branch to origin",
+          detail: "git push origin play/po_run/fix",
+          why: "To open a pull request for review",
+          consequence: "The branch becomes visible on GitHub",
+          blocksDelivery: true,
+          actionHash: "ah",
+          state: "pending",
+        },
+      ],
+    }),
+  }),
+  pending: {},
+  errors: {},
+};
+
 export default function TasksSheetHarness() {
   useEffect(() => {
     SplashScreen.hideAsync().catch(() => undefined);
@@ -134,6 +202,9 @@ export default function TasksSheetHarness() {
               onPickScreenshot={() => undefined}
               onRemoveScreenshot={() => undefined}
               onSendScreenshot={() => undefined}
+              work={SCENE === "work" ? WORK : undefined}
+              onWorkTap={() => undefined}
+              onWorkEvidence={() => undefined}
             />
             <ProjectDashboard visible={SCENE === "projects"} store={scene.store} onClose={() => undefined} />
           </View>
