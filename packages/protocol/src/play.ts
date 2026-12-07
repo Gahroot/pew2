@@ -16,6 +16,11 @@
  *  - `play.answer` app -> daemon tap (approve/deny/authorize/verify/...);
  *                  daemon -> app the outcome.
  *  - `play.artifact` app -> daemon asks for evidence bytes; daemon -> app sends them.
+ *  - `play.question` app -> daemon answers a plain question from a Play
+ *                  channel (the requests tray); the outcome comes back as a
+ *                  `play.answer` result with the same `requestId`. Questions
+ *                  ride in `play.state.questions` (optional: absent = a daemon
+ *                  or Play that doesn't list them).
  *
  * States and kinds are plain strings, never enums: Play owns them, and the
  * app drops a frame that fails to parse, so a new Play state must not hide
@@ -152,6 +157,39 @@ export const PlayEventView = z.object({
 });
 export type PlayEventView = z.output<typeof PlayEventView>;
 
+/**
+ * A plain question a captain or coder in a Play channel is waiting on. A
+ * `riskyStep` one is shown but answered only at the computer: a risky step is
+ * never approved by an answer.
+ */
+export const PlayQuestion = z.object({
+  questionId: id,
+  channelId: id,
+  /** "captain" | "coder". */
+  role: z.string().max(20),
+  /** The coder's project folder name. */
+  project: text(200).optional(),
+  questions: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(80),
+        question: text(1000),
+        /** "confirm" | "choice" | "multi" | "text" (Play's words). */
+        kind: z.string().max(20),
+        detail: text(1000).optional(),
+        options: z
+          .array(z.object({ label: text(200), value: text(200).optional() }))
+          .max(20)
+          .optional(),
+        allowOther: z.boolean().optional(),
+      }),
+    )
+    .max(10),
+  askedAt: z.string().max(40).optional(),
+  riskyStep: z.boolean().default(false),
+});
+export type PlayQuestion = z.output<typeof PlayQuestion>;
+
 // ---- daemon -> app ---------------------------------------------------------
 
 /** Snapshot of Play work. Sent after `hello`, on request, and after any change worth redrawing. */
@@ -167,6 +205,8 @@ export const PlayStateMessage = z.object({
   seq: z.number().int().nonnegative().default(0),
   /** Set when the voice model asked to put evidence in front of the user (`show_evidence`). */
   show: z.object({ objectiveId: id, artifactIds: z.array(id).max(20) }).optional(),
+  /** Open questions from Play channels, oldest first. Absent: an older daemon or Play. */
+  questions: z.array(PlayQuestion).max(30).optional(),
 });
 export type PlayStateMessage = z.output<typeof PlayStateMessage>;
 
@@ -234,6 +274,23 @@ export const PlayAnswer = z.object({
 });
 export type PlayAnswer = z.output<typeof PlayAnswer>;
 
+/**
+ * Answer a Play channel question from the phone. `answers` is keyed by the
+ * question ids the card showed. The daemon checks the question is still open
+ * and not a risky step, refuses a nonce it has seen, and only then mints a
+ * `control` answer grant from this paired device. Replied with `play.answer`.
+ */
+export const PlayQuestionAnswer = z.object({
+  t: z.literal("play.question"),
+  requestId: z.string().min(1).max(100),
+  nonce: z.string().min(16).max(128),
+  questionId: id,
+  answers: z
+    .record(z.string().max(80), z.union([text(4000), z.array(text(1000)).max(50)]))
+    .refine((a) => Object.keys(a).length > 0 && Object.keys(a).length <= 10, "1-10 answers"),
+});
+export type PlayQuestionAnswer = z.output<typeof PlayQuestionAnswer>;
+
 /** Ask for one artifact's bytes; answered to the sender only, never logged. */
 export const PlayArtifactRequest = z.object({
   t: z.literal("play.artifact"),
@@ -242,7 +299,12 @@ export const PlayArtifactRequest = z.object({
 });
 export type PlayArtifactRequest = z.output<typeof PlayArtifactRequest>;
 
-export const PlayClientMessages = [PlayStateRequest, PlayAnswer, PlayArtifactRequest] as const;
+export const PlayClientMessages = [
+  PlayStateRequest,
+  PlayAnswer,
+  PlayArtifactRequest,
+  PlayQuestionAnswer,
+] as const;
 export const PlayServerMessages = [
   PlayStateMessage,
   PlayEventMessage,

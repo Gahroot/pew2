@@ -444,6 +444,8 @@ export interface PlayPush {
   body: string;
   objectiveId?: string;
   approvalId?: string;
+  /** A Play channel question (`pq_…`): the tap opens the Work section's question card. */
+  questionId?: string;
   badge?: number;
   /** Per objective: a newer push replaces the older banner (iOS) / in transit (Android). */
   collapseId?: string;
@@ -456,6 +458,7 @@ export type PlayPushMessage = ExpoMessage<{
   kind: string;
   objectiveId?: string;
   approvalId?: string;
+  questionId?: string;
 }>;
 
 /**
@@ -474,6 +477,7 @@ export function playPushMessages(registry: PushRegistry, push: PlayPush): PlayPu
       kind: push.kind,
       ...(push.objectiveId ? { objectiveId: push.objectiveId } : null),
       ...(push.approvalId ? { approvalId: push.approvalId } : null),
+      ...(push.questionId ? { questionId: push.questionId } : null),
     },
     sound: "default",
     ...(target.channelId ? { channelId: target.channelId } : null),

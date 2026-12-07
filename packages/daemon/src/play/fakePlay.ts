@@ -107,6 +107,11 @@ export class FakePlay {
   unhealthy = false;
   /** What health reports as the version. */
   healthVersion = "fake";
+  /** What health reports as `features` (a Play without "requests" never lists questions). */
+  healthFeatures: string[] = ["objectives", "requests", "artifacts.v2"];
+  /** Open channel questions (`GET /play/v1/requests`), and the answers Play accepted. */
+  readonly questions = new Map<string, Json>();
+  readonly questionAnswers: { requestId: string; answers: Json }[] = [];
   private readonly streams = new Set<ServerResponse>();
   private server?: Server;
   now: () => number = Date.now;
@@ -217,6 +222,62 @@ export class FakePlay {
       jobId,
       summary: `${job.title}: ${state}`,
       data: { state },
+    });
+  }
+
+  /** A captain or coder asks a plain question in a channel (`request.opened`). */
+  openQuestion(input: {
+    question: string;
+    options?: string[];
+    kind?: string;
+    project?: string;
+    role?: "captain" | "coder";
+    riskyStep?: boolean;
+    questions?: Json[];
+  }): string {
+    const sessionId = `sess_${short()}`;
+    const requestId = `pq_${sha256Hex(`${sessionId}\nask`).slice(0, 24)}`;
+    const questions = input.questions ?? [
+      {
+        id: "q1",
+        question: input.question,
+        kind: input.kind ?? (input.options ? "choice" : "text"),
+        ...(input.options
+          ? { options: input.options.map((label) => ({ label, value: label.toLowerCase() })) }
+          : null),
+      },
+    ];
+    const channelId = `ch_${short()}`;
+    this.questions.set(requestId, {
+      requestId,
+      channelId,
+      sessionId,
+      role: input.role ?? "captain",
+      ...(input.project ? { project: input.project } : null),
+      askId: "ask",
+      questions,
+      question: input.question,
+      options: input.options ?? [],
+      askedAt: new Date(this.now()).toISOString(),
+      riskyStep: input.riskyStep === true,
+    });
+    this.emit({
+      type: "request.opened",
+      summary: `Question: ${input.question}`,
+      data: { requestId, channelId, sessionId, role: input.role ?? "captain" },
+    });
+    return requestId;
+  }
+
+  /** The question went away unanswered (the session ended). */
+  closeQuestion(requestId: string): void {
+    const q = this.questions.get(requestId);
+    if (!q) return;
+    this.questions.delete(requestId);
+    this.emit({
+      type: "request.closed",
+      summary: "Question closed without an answer",
+      data: { requestId, channelId: q.channelId },
     });
   }
 
@@ -370,7 +431,12 @@ export class FakePlay {
     if (req.method === "GET" && resource === "health") {
       return this.unhealthy
         ? send(503, { error: "starting" })
-        : send(200, { version: this.healthVersion, schemaVersion: 1, leaseHolder: true });
+        : send(200, {
+            version: this.healthVersion,
+            schemaVersion: 1,
+            leaseHolder: true,
+            features: this.healthFeatures,
+          });
     }
     if (req.method === "POST" && resource === "pair") {
       if (this.key && body?.rotate !== true) return send(409, { error: "already_paired" });
@@ -409,6 +475,35 @@ export class FakePlay {
         if (error) return send(409, { error });
         this.messages.push({ channelId: id, text });
         return send(200, { ok: true });
+      }
+    }
+    if (resource === "requests") {
+      if (req.method === "GET" && !id) {
+        if (!this.healthFeatures.includes("requests")) return send(404, { error: "not_found" });
+        return send(200, { requests: [...this.questions.values()] });
+      }
+      if (req.method === "POST" && id && action === "answer") {
+        const q = this.questions.get(id);
+        if (!q) return send(404, { error: "not_found" });
+        if (q.riskyStep === true) return send(409, { error: "risky_step" });
+        const answers = body?.answers;
+        if (!answers || typeof answers !== "object") return send(400, { error: "invalid" });
+        const error = this.check(body?.grant, "control", (sub) =>
+          sub.channelId === q.channelId &&
+          sub.action === "answer" &&
+          sub.requestHash === sha256Hex(canonicalJson({ requestId: id, answers }))
+            ? undefined
+            : "mismatch",
+        );
+        if (error) return send(409, { error });
+        this.questions.delete(id);
+        this.questionAnswers.push({ requestId: id, answers: answers as Json });
+        this.emit({
+          type: "request.answered",
+          summary: "Question answered (pew)",
+          data: { requestId: id, channelId: q.channelId, via: "pew" },
+        });
+        return send(200, { ok: true, requestId: id });
       }
     }
     if (resource === "approvals") {

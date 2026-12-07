@@ -19,8 +19,11 @@ import {
   reducePlay,
   refusalText,
   tapKey,
+  questionFrame,
+  questionKey,
   type ArtifactEntry,
   type PlayAction,
+  type PlayQuestion,
   type PlayStore,
   type Tap,
 } from "../voice/playStore";
@@ -114,6 +117,31 @@ export function createPlayController(deps: PlayDeps) {
         return;
       }
       if (deps.send({ ...answerFrame(tap, requestId, nonce) })) inFlight.set(requestId, key);
+      else setError(key, UNREACHABLE);
+      publish();
+    },
+
+    /**
+     * Answer a Play channel question from its card: a `play.question` with a
+     * fresh nonce. The daemon re-checks the question is open and not a risky
+     * step before it signs anything.
+     */
+    answerQuestion(question: PlayQuestion, value: string): void {
+      if (!store.known || question.riskyStep || !value.trim()) return;
+      const key = questionKey(question);
+      if ([...inFlight.values()].includes(key)) return;
+      const requestId = `play-${newId()}`;
+      setError(key, undefined);
+      let nonce: string;
+      try {
+        nonce = newNonce(random);
+      } catch {
+        setError(key, "This phone has no secure random source, so it can't sign a tap.");
+        publish();
+        return;
+      }
+      if (deps.send({ ...questionFrame(question, value.trim(), requestId, nonce) }))
+        inFlight.set(requestId, key);
       else setError(key, UNREACHABLE);
       publish();
     },

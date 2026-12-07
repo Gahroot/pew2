@@ -25,9 +25,9 @@ import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { writeFileAtomic } from "../atomic-file.js";
 import { speakable } from "../voice/safety.js";
-import type { PlayApprovalRec, PlayObjectiveRec, Proposal } from "./types.js";
+import type { PlayApprovalRec, PlayObjectiveRec, PlayRequestRec, Proposal } from "./types.js";
 
-export type MemoryKind = "objective" | "job" | "approval" | "proposal";
+export type MemoryKind = "objective" | "job" | "approval" | "proposal" | "question";
 
 export interface MemoryEntry {
   kind: MemoryKind;
@@ -112,7 +112,8 @@ interface MemoryFile {
 const readEntry = (raw: unknown): MemoryEntry | undefined => {
   const e = raw as Partial<MemoryEntry> | null;
   if (!e || typeof e !== "object") return undefined;
-  if (!["objective", "job", "approval", "proposal"].includes(e.kind as string)) return undefined;
+  if (!["objective", "job", "approval", "proposal", "question"].includes(e.kind as string))
+    return undefined;
   if (typeof e.id !== "string" || typeof e.title !== "string" || typeof e.seenAt !== "number")
     return undefined;
   return {
@@ -228,6 +229,30 @@ export class PlayMemory {
       state: a.state,
     });
     this.save();
+  }
+
+  /** A plain question from a Play channel (title = the question, words = its project). */
+  question(q: PlayRequestRec): void {
+    this.upsert({
+      kind: "question",
+      id: q.requestId,
+      title: speakable(q.question, 120),
+      projects: q.project ? [folder(q.project)] : [],
+      context: q.role,
+      state: "open",
+    });
+    this.save();
+  }
+
+  /** Every question not in `openIds` is closed (answered, cancelled, or gone with its session). */
+  settleQuestions(openIds: ReadonlySet<string>): void {
+    let changed = false;
+    for (const e of this.entries)
+      if (e.kind === "question" && e.state === "open" && !openIds.has(e.id)) {
+        e.state = "closed";
+        changed = true;
+      }
+    if (changed) this.save();
   }
 
   /** Every approval not in `pendingIds` is no longer waiting (a reconcile's snapshot). */

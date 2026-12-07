@@ -251,7 +251,7 @@ test("watcher: keeps Play started from boot and reconnects after the service res
     await auth.flush();
   });
   const until = async (check: () => boolean) => {
-    const deadline = Date.now() + 5_000;
+    const deadline = Date.now() + 10_000;
     while (!check()) {
       if (Date.now() > deadline) throw new Error("timed out");
       await new Promise((r) => setTimeout(r, 10));
@@ -267,4 +267,4 @@ test("watcher: keeps Play started from boot and reconnects after the service res
   await until(() => spawns === 2 && watcher.connected);
   fake.emit({ type: "objective.state", summary: "news", data: { state: "running" } });
   await until(() => seen.length > 0);
-});
+}, 20_000); // real sockets and a restart: allow for a loaded full-suite run

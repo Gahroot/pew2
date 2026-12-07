@@ -26,6 +26,7 @@ export type PlayJob = wire.PlayJob;
 export type PlayApproval = wire.PlayApproval;
 export type PlayArtifact = wire.PlayArtifact;
 export type PlayEventView = wire.PlayEventView;
+export type PlayQuestion = wire.PlayQuestion;
 
 /** Play events kept for the objectives' timelines. */
 export const PLAY_RECENT_LIMIT = 40;
@@ -41,6 +42,8 @@ export interface PlayStore {
   objectives: Record<string, PlayObjective>;
   /** Pending approvals only. */
   approvals: Record<string, PlayApproval>;
+  /** Open questions from Play channels (empty from a daemon or Play that doesn't send them). */
+  questions: Record<string, PlayQuestion>;
   /** Newest last. */
   recent: PlayEventView[];
   /** Set when an event skipped ahead; cleared by the next snapshot. */
@@ -55,6 +58,7 @@ export const emptyPlayStore: PlayStore = {
   cursor: 0,
   objectives: {},
   approvals: {},
+  questions: {},
   recent: [],
   needsSync: false,
 };
@@ -83,6 +87,8 @@ export function reducePlay(store: PlayStore, action: PlayAction): PlayStore {
       for (const o of m.objectives) objectives[o.objectiveId] = o;
       const approvals: Record<string, PlayApproval> = {};
       for (const a of m.approvals) if (isPending(a)) approvals[a.approvalId] = a;
+      const questions: Record<string, PlayQuestion> = {};
+      for (const q of m.questions ?? []) questions[q.questionId] = q;
       const recent =
         m.seq < store.cursor ? store.recent.filter((e) => e.seq <= m.seq) : store.recent;
       const show = m.show
@@ -99,6 +105,7 @@ export function reducePlay(store: PlayStore, action: PlayAction): PlayStore {
         cursor: m.seq,
         objectives,
         approvals,
+        questions,
         recent,
         needsSync: false,
         ...(show ? { show } : null),
@@ -324,7 +331,7 @@ export function orderedObjectives(store: PlayStore, focusId?: string): PlayObjec
 /** How many things in Work need the operator: open approvals, and objectives whose stage asks for them. */
 export function playAttention(store: PlayStore): number {
   if (!store.known) return 0;
-  let n = Object.keys(store.approvals).length;
+  let n = Object.keys(store.approvals).length + answerableQuestions(store).length;
   for (const o of Object.values(store.objectives)) {
     if (!stageOf(o).needsYou) continue;
     // A blocked objective is usually blocked on an approval already counted.
@@ -340,8 +347,80 @@ export function playAttention(store: PlayStore): number {
  */
 export function showWork(store: PlayStore): boolean {
   if (!store.known) return false;
-  return Object.keys(store.objectives).length > 0 || Object.keys(store.approvals).length > 0;
+  return (
+    Object.keys(store.objectives).length > 0 ||
+    Object.keys(store.approvals).length > 0 ||
+    Object.keys(store.questions).length > 0
+  );
 }
+
+// ---- channel questions -----------------------------------------------------------------
+
+/** Open questions, oldest first; risky steps last (they are answered as approvals). */
+export function openQuestions(store: PlayStore): PlayQuestion[] {
+  return Object.values(store.questions).sort(
+    (a, b) =>
+      Number(a.riskyStep) - Number(b.riskyStep) ||
+      (a.askedAt ?? "").localeCompare(b.askedAt ?? "") ||
+      a.questionId.localeCompare(b.questionId),
+  );
+}
+
+/** The ones a tap can answer (a risky step is an approval, not a question). */
+export function answerableQuestions(store: PlayStore): PlayQuestion[] {
+  return openQuestions(store).filter((q) => !q.riskyStep);
+}
+
+export interface QuestionChoice {
+  label: string;
+  /** What Play receives. */
+  value: string;
+}
+
+/**
+ * The buttons a one-part question shows: its options, Yes/No for a confirm
+ * without options, none for free text (or a question with several parts,
+ * answered by voice or at the computer).
+ */
+export function questionChoices(q: PlayQuestion): QuestionChoice[] {
+  if (q.questions.length !== 1) return [];
+  const only = q.questions[0]!;
+  if (only.kind === "multi") return [];
+  if (only.options?.length)
+    return only.options.map((o) => ({ label: o.label, value: o.value ?? o.label }));
+  if (only.kind === "confirm")
+    return [
+      { label: "Yes", value: "Yes" },
+      { label: "No", value: "No" },
+    ];
+  return [];
+}
+
+/** Whether the card offers a text box (free text, or "other" allowed). */
+export function questionTakesText(q: PlayQuestion): boolean {
+  if (q.questions.length !== 1 || q.riskyStep) return false;
+  const only = q.questions[0]!;
+  if (only.kind === "multi") return false;
+  return only.kind === "text" || (only.options?.length ? only.allowOther !== false : false);
+}
+
+/** The `play.question` frame for one answer from a card. */
+export function questionFrame(
+  q: PlayQuestion,
+  value: string,
+  requestId: string,
+  nonce: string,
+): wire.PlayQuestionAnswer {
+  return {
+    t: "play.question",
+    requestId,
+    nonce,
+    questionId: q.questionId,
+    answers: { [q.questions[0]?.id ?? "q1"]: value.slice(0, 4000) },
+  };
+}
+
+export const questionKey = (q: PlayQuestion) => `question:${q.questionId}`;
 
 export interface JobRow {
   job: PlayJob;

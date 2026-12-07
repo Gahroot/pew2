@@ -24,7 +24,7 @@ import { wire } from "@pew2/protocol";
 import { redactSecrets, speakable } from "../voice/safety.js";
 import { ConfirmationTokens } from "../voice/safety.js";
 import { AuthStore } from "./authStore.js";
-import { sha256Hex } from "./canonical.js";
+import { canonicalJson, sha256Hex } from "./canonical.js";
 import {
   fail,
   PlayClient,
@@ -46,6 +46,7 @@ import {
   type PlayChannelRec,
   type PlayJobRec,
   type PlayObjectiveRec,
+  type PlayRequestRec,
   type Proposal,
 } from "./types.js";
 
@@ -72,11 +73,13 @@ export type ActResult<T> = PlayResult<T> | Needs;
 
 /** One thing worth telling the operator about now. */
 export interface PlayNotice {
-  kind: "approval" | "scope" | "blocked" | "failed" | "interrupted" | "completed";
+  kind: "approval" | "question" | "scope" | "blocked" | "failed" | "interrupted" | "completed";
   title: string;
   body: string;
   objectiveId?: string;
   approvalId?: string;
+  /** A Play channel question (`pq_…`). */
+  questionId?: string;
   /** The objective's title, for a summary of several notices. */
   work?: string;
 }
@@ -112,6 +115,12 @@ export const verifySubject = (objectiveId: string, evidenceHash: string) =>
   `play-verify:${objectiveId}:${evidenceHash}`;
 export const messageSubject = (channelId: string, text: string) =>
   `play-msg:${channelId}:${sha256Hex(text).slice(0, 16)}`;
+export type QuestionAnswers = Record<string, string | string[]>;
+/** sha256 hex of canonical `{requestId, answers}`: what the answer grant binds. */
+export const requestHash = (requestId: string, answers: QuestionAnswers) =>
+  sha256Hex(canonicalJson({ requestId, answers }));
+export const questionSubject = (requestId: string, answers: QuestionAnswers) =>
+  `play-question:${requestId}:${requestHash(requestId, answers).slice(0, 16)}`;
 
 export type ControlAction = "cancel" | "pause" | "resume" | "retry_job";
 /** Control actions that start or end work need a spoken yes; pause only holds it. */
@@ -282,6 +291,10 @@ export class PlayOps {
     const pending = this.watcher.pendingApprovals();
     for (const a of pending) this.memory.approval(a);
     this.memory.settleApprovals(new Set(pending.map((a) => a.approvalId)));
+    const open = this.watcher.openRequests();
+    for (const q of open) this.memory.question(q);
+    if (this.client.supports("requests"))
+      this.memory.settleQuestions(new Set(open.map((q) => q.requestId)));
   }
 
   // ---- reads -------------------------------------------------------------------
@@ -622,7 +635,105 @@ export class PlayOps {
     return r.ok ? { ok: true, value: true } : r;
   }
 
+  // ---- channel questions (Play's requests tray) -------------------------------------
+
+  /** Open questions, as last read; empty with a Play that doesn't list them. */
+  cachedQuestions(): PlayRequestRec[] {
+    return this.watcher.openRequests();
+  }
+
+  /** A fresh read of one open question, or why it can't be answered here. */
+  private async openQuestion(requestId: string): Promise<PlayResult<PlayRequestRec>> {
+    if (!this.client.supports("requests"))
+      return fail("refused", "This EZ Coder doesn't share its questions with Pew yet.");
+    const refreshed = await this.watcher.refreshRequests();
+    const q = this.watcher.openRequests().find((x) => x.requestId === requestId);
+    if (q) {
+      if (q.riskyStep)
+        return fail(
+          "refused",
+          "That one asks to allow a risky step; answer it as an approval, not a question.",
+        );
+      return { ok: true, value: q };
+    }
+    return refreshed
+      ? fail("not_pending", "That question isn't open any more.")
+      : fail("unavailable");
+  }
+
+  /**
+   * The operator's spoken answer to a channel question: read back and
+   * confirmed (a token bound to these exact answers) before Pew mints the
+   * `control` answer grant. A changed answer needs a fresh yes.
+   */
+  async answerQuestion(
+    requestId: string,
+    spoken: string | QuestionAnswers,
+    op: VoiceOperator,
+  ): Promise<ActResult<PlayRequestRec>> {
+    const q = await this.openQuestion(requestId);
+    if (!q.ok) return q;
+    const answers = answersFor(q.value, spoken);
+    if (!answers.ok) return answers;
+    const said = Object.values(answers.value)
+      .map((v) => (Array.isArray(v) ? v.join(", ") : v))
+      .join("; ");
+    const needs = this.spokenYes(
+      op,
+      questionSubject(requestId, answers.value),
+      `Answer "${speakable(said, 120)}" to: ${speakable(q.value.question, 160).replace(/\?*$/, "?")}`,
+    );
+    if (needs) return needs;
+    return this.answerQuestionAs(q.value, answers.value, this.voice(op));
+  }
+
+  private async answerQuestionAs(
+    q: PlayRequestRec,
+    answers: QuestionAnswers,
+    operator: Operator,
+  ): Promise<PlayResult<PlayRequestRec>> {
+    const grant = await this.mint("control", operator, {
+      channelId: q.channelId,
+      action: "answer",
+      requestHash: requestHash(q.requestId, answers),
+    });
+    if (!grant.ok) return grant;
+    const r = await this.send(`/play/v1/requests/${q.requestId}/answer`, grant.value, { answers });
+    if (r.ok || r.reason === "not_pending" || r.reason === "not_found") {
+      this.watcher.dropRequest(q.requestId);
+      this.memory.settleQuestions(new Set(this.watcher.openRequests().map((x) => x.requestId)));
+      this.deps.emit?.(this.stateMessage());
+    }
+    return r.ok ? { ok: true, value: q } : r;
+  }
+
   // ---- phone taps --------------------------------------------------------------------
+
+  /**
+   * A tap answering a channel question on the paired phone. Same rules as
+   * `tap`: the device comes from the connection, the nonce is single use, and
+   * the question must still be open and not a risky step.
+   */
+  async tapQuestion(
+    message: wire.PlayQuestionAnswer,
+    deviceId: string | undefined,
+  ): Promise<wire.PlayAnswerResult> {
+    const reply = (r: { ok: true } | PlayFailure): wire.PlayAnswerResult => ({
+      t: "play.answer",
+      requestId: message.requestId,
+      ok: r.ok,
+      ...(r.ok ? null : { reason: r.reason, error: r.say.slice(0, 300) }),
+    });
+    if (!deviceId) return reply(fail("unpaired", "This phone isn't paired."));
+    if (!this.auth.useTapNonce(`${deviceId}:${message.nonce}`)) return reply(fail("replayed"));
+    const q = await this.openQuestion(message.questionId);
+    if (!q.ok) return reply(q);
+    const answers = answersFor(q.value, message.answers);
+    if (!answers.ok) return reply(answers);
+    return reply(
+      await this.answerQuestionAs(q.value, answers.value, { id: deviceId, via: "phone" }),
+    );
+  }
 
   /**
    * A tap from the paired phone. `deviceId` is what the connection proved in
@@ -753,6 +864,9 @@ export class PlayOps {
         : { reason: "EZ Coder Play isn't reachable on the computer." }),
       objectives,
       approvals: this.watcher.pendingApprovals().slice(0, 50).map(approvalView),
+      ...(this.client.supports("requests")
+        ? { questions: this.watcher.openRequests().slice(0, 30).map(questionView) }
+        : null),
       seq: this.auth.cursor,
       ...(show ? { show } : null),
     };
@@ -763,19 +877,31 @@ export class PlayOps {
     this.deps.emit?.(this.stateMessage({ objectiveId, artifactIds: artifactIds.slice(0, 20) }));
   }
 
-  /** Pending approvals for `list_waiting`, with what, why, consequence and whether they block delivery. */
+  /**
+   * For `list_waiting`: pending approvals (what, why, consequence, whether
+   * they block delivery), then open channel questions.
+   */
   waiting(): Record<string, unknown>[] {
     const titles = new Map(this.watcher.objectiveList().map((o) => [o.objectiveId, o.title]));
-    return this.watcher
-      .pendingApprovals()
-      .slice(0, 20)
-      .map((a) => waitingItem(a, a.objectiveId ? titles.get(a.objectiveId) : undefined));
+    return [
+      ...this.watcher
+        .pendingApprovals()
+        .slice(0, 20)
+        .map((a) => waitingItem(a, a.objectiveId ? titles.get(a.objectiveId) : undefined)),
+      ...this.waitingQuestions(),
+    ];
   }
 
-  /** For the opening check-in: approvals waiting, and work finished but not verified. */
-  counts(): { approvals: number; finished: number } {
+  /** Open channel questions for `list_waiting`; risky steps say to answer them as approvals. */
+  waitingQuestions(): Record<string, unknown>[] {
+    return this.watcher.openRequests().slice(0, 20).map(questionItem);
+  }
+
+  /** For the opening check-in: approvals and questions waiting, and work finished but not verified. */
+  counts(): { approvals: number; questions: number; finished: number } {
     return {
       approvals: this.watcher.pendingApprovals().length,
+      questions: this.watcher.openRequests().length,
       finished: this.watcher.objectiveList().filter((o) => o.state === "completed").length,
     };
   }
@@ -787,6 +913,9 @@ export class PlayOps {
   }
 
   private onUpdate(u: PlayUpdate): void {
+    if (u.request) this.memory.question(u.request);
+    else if (u.event.type === "request.answered" || u.event.type === "request.closed")
+      this.memory.settleQuestions(new Set(this.watcher.openRequests().map((q) => q.requestId)));
     if (u.objective) this.memory.objective(u.objective);
     if (u.approval) this.memory.approval(u.approval);
     else if (u.event.approvalId && u.event.type !== "approval.requested")
@@ -807,6 +936,8 @@ export class PlayOps {
       ...(u.objective ? { objective: objectiveView(u.objective) } : null),
       ...(u.approval ? { approval: approvalView(u.approval) } : null),
     } satisfies wire.PlayEventMessage);
+    // The question list rides in play.state, so a phone sees one open or close.
+    if (u.event.type.startsWith("request.")) this.deps.emit?.(this.stateMessage());
     if (!u.notify) return;
     const notice = noticeFor(u);
     if (notice) this.deps.notify?.(notice);
@@ -965,6 +1096,19 @@ export function approvalView(a: PlayApprovalRec): wire.PlayApproval {
 /** What, of one Play event, is worth a push and a word on a live call. Routine progress is not. */
 export function noticeFor(u: PlayUpdate): PlayNotice | undefined {
   const { event, objective, approval } = u;
+  if (event.type === "request.opened") {
+    const q = u.request;
+    // Listed but unknown (an older Play, a fetch that failed) or a risky step
+    // (that one arrives as an approval): nothing to push from here.
+    if (!q || q.riskyStep) return undefined;
+    const where = q.project ? base(q.project) : q.role === "coder" ? "A coder" : "A captain";
+    return {
+      kind: "question",
+      title: `${where} has a question`,
+      body: speakable(q.question, 140),
+      questionId: q.requestId,
+    };
+  }
   const title = speakable(objective?.title ?? event.summary, 80);
   const ids = {
     ...(event.objectiveId ? { objectiveId: event.objectiveId } : null),
@@ -1023,4 +1167,134 @@ export function noticeFor(u: PlayUpdate): PlayNotice | undefined {
     }
   }
   return undefined;
+}
+
+// ---- channel questions -------------------------------------------------------
+
+const normal = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+const YES = new Set(["yes", "yeah", "yep", "sure", "ok", "okay", "go ahead", "do it", "approve"]);
+const NO = new Set(["no", "nope", "don t", "do not", "stop", "deny"]);
+
+/** One spoken value as the question takes it: an option's value when it names one. */
+function oneAnswer(q: PlayRequestRec["questions"][number], said: string): PlayResult<string> {
+  const text = said.trim().slice(0, 4000);
+  if (!text) return fail("mismatch", "I didn't get an answer.");
+  const options = q.options ?? [];
+  if (options.length === 0 && q.kind === "confirm") {
+    if (YES.has(normal(text))) return { ok: true, value: "Yes" };
+    if (NO.has(normal(text))) return { ok: true, value: "No" };
+  }
+  const n = normal(text);
+  const hit =
+    options.find((o) => normal(o.value ?? o.label) === n || normal(o.label) === n) ??
+    options.find((o) => n.length >= 3 && normal(o.label).includes(n));
+  if (hit) return { ok: true, value: hit.value ?? hit.label };
+  if (options.length > 0 && q.allowOther === false)
+    return fail(
+      "mismatch",
+      `The choices are: ${options.map((o) => speakable(o.label, 40)).join(", ")}.`,
+    );
+  return { ok: true, value: text };
+}
+
+/**
+ * The answers Play gets for `spoken`: one string for a one-question request,
+ * or answers keyed by question id. Every key must be one of its questions.
+ */
+export function answersFor(
+  q: PlayRequestRec,
+  spoken: string | QuestionAnswers,
+): PlayResult<QuestionAnswers> {
+  const byId = new Map(q.questions.map((x) => [x.id, x]));
+  const given: QuestionAnswers =
+    typeof spoken === "string"
+      ? q.questions.length === 1
+        ? { [q.questions[0]!.id]: spoken }
+        : {}
+      : spoken;
+  if (typeof spoken === "string" && q.questions.length !== 1)
+    return fail(
+      "mismatch",
+      `That asks ${q.questions.length} things: ${q.questions
+        .map((x) => speakable(x.question, 60))
+        .join("; ")}. Answer each.`,
+    );
+  const out: QuestionAnswers = {};
+  for (const [id, value] of Object.entries(given).slice(0, 10)) {
+    const question = byId.get(id);
+    if (!question) return fail("mismatch", "That answer doesn't match the question any more.");
+    if (Array.isArray(value) || question.kind === "multi") {
+      const parts = (Array.isArray(value) ? value : value.split(/,|\band\b/))
+        .map((v) => v.trim())
+        .filter(Boolean)
+        .slice(0, 50);
+      const picked: string[] = [];
+      for (const part of parts) {
+        const r = oneAnswer(question, part);
+        if (!r.ok) return r;
+        picked.push(r.value);
+      }
+      if (picked.length === 0) return fail("mismatch", "I didn't get an answer.");
+      out[id] = picked;
+    } else {
+      const r = oneAnswer(question, value);
+      if (!r.ok) return r;
+      out[id] = r.value;
+    }
+  }
+  if (Object.keys(out).length === 0) return fail("mismatch", "I didn't get an answer.");
+  return { ok: true, value: out };
+}
+
+/** One open question for the phone: text cleaned of secrets, paths as folder names. */
+export function questionView(q: PlayRequestRec): wire.PlayQuestion {
+  return {
+    questionId: q.requestId,
+    channelId: q.channelId,
+    role: q.role,
+    ...(q.project ? { project: base(q.project) } : null),
+    questions: q.questions.map((x) => ({
+      id: x.id,
+      question: clean(x.question, 1000),
+      kind: x.kind,
+      ...(x.detail ? { detail: clean(x.detail, 1000) } : null),
+      ...(x.options?.length
+        ? {
+            options: x.options.map((o) => ({
+              label: clean(o.label, 200),
+              ...(o.value ? { value: clean(o.value, 200) } : null),
+            })),
+          }
+        : null),
+      ...(x.allowOther !== undefined ? { allowOther: x.allowOther } : null),
+    })),
+    ...(q.askedAt ? { askedAt: q.askedAt } : null),
+    riskyStep: q.riskyStep,
+  };
+}
+
+/** One open question as `list_waiting` tells it; read back through speakable. */
+export function questionItem(q: PlayRequestRec): Record<string, unknown> {
+  const first = q.questions[0];
+  return {
+    questionId: q.requestId,
+    from: q.role,
+    ...(q.project ? { project: base(q.project) } : null),
+    question: speakable(q.question, 200),
+    ...(q.questions.length > 1
+      ? { questions: q.questions.map((x) => ({ id: x.id, question: speakable(x.question, 120) })) }
+      : null),
+    ...(first?.options?.length
+      ? { options: first.options.slice(0, 8).map((o) => speakable(o.label, 60)) }
+      : null),
+    ...(q.riskyStep ? { riskyStep: true } : null),
+    next: q.riskyStep
+      ? "A risky step: it is answered as an approval (answer_play_approval), not here."
+      : "answer_play_question with the user's words; read the answer back and get a yes first.",
+  };
 }

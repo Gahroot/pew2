@@ -51,6 +51,7 @@ export interface PlayNotifierOptions {
 
 const PUSHABLE: ReadonlySet<PlayNoticeKind> = new Set([
   "approval",
+  "question",
   "scope",
   "blocked",
   "failed",
@@ -61,6 +62,7 @@ const PUSHABLE: ReadonlySet<PlayNoticeKind> = new Set([
 /** Most urgent first: the kind a summary carries. */
 const URGENCY: readonly PlayNoticeKind[] = [
   "approval",
+  "question",
   "scope",
   "failed",
   "blocked",
@@ -70,6 +72,7 @@ const URGENCY: readonly PlayNoticeKind[] = [
 
 const PHRASE: Record<PlayNoticeKind, (n: number) => string> = {
   approval: (n) => (n === 1 ? "needs your approval" : `${n} approvals waiting`),
+  question: (n) => (n === 1 ? "a question waits for you" : `${n} questions wait for you`),
   scope: () => "asks for more scope",
   failed: (n) => (n === 1 ? "a job failed" : `${n} jobs failed`),
   blocked: (n) => (n === 1 ? "a job is blocked" : `${n} jobs blocked`),
@@ -79,6 +82,8 @@ const PHRASE: Record<PlayNoticeKind, (n: number) => string> = {
 
 const HOUR_MS = 60 * 60_000;
 const INTERRUPTED_KEY = "interrupted";
+/** Channel questions have no objective: they share one bucket. */
+const QUESTIONS_KEY = "questions";
 
 interface Bucket {
   notices: PlayNotice[];
@@ -119,7 +124,9 @@ export class PlayNotifier {
     const key =
       notice.kind === "interrupted"
         ? INTERRUPTED_KEY
-        : `o:${notice.objectiveId ?? notice.approvalId ?? "play"}`;
+        : notice.kind === "question" && !notice.objectiveId
+          ? QUESTIONS_KEY
+          : `o:${notice.objectiveId ?? notice.approvalId ?? "play"}`;
     let bucket = this.buckets.get(key);
     if (!bucket) {
       bucket = { notices: [], quietUntil: 0 };

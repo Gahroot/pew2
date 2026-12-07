@@ -274,6 +274,23 @@ export class VoiceService {
     return play.tap(message, deviceId);
   }
 
+  /** A channel question answered by a tap on the paired phone; replied as `play.answer`. */
+  async playQuestion(
+    message: wire.PlayQuestionAnswer,
+    deviceId: string | undefined,
+  ): Promise<wire.PlayAnswerResult> {
+    const play = this.deps.play;
+    if (!play)
+      return {
+        t: "play.answer",
+        requestId: message.requestId,
+        ok: false,
+        reason: "unavailable",
+        error: "EZ Coder Play is turned off on this computer.",
+      };
+    return play.tapQuestion(message, deviceId);
+  }
+
   /** One evidence file's bytes for the phone that asked; never broadcast, never logged. */
   async playArtifact(message: wire.PlayArtifactRequest): Promise<wire.PlayArtifactData> {
     const base = {

@@ -325,7 +325,7 @@ test("job failures notify; routine job progress does not", async () => {
   await until(() => k.notices.length >= 2);
   await new Promise((r) => setTimeout(r, 50));
   expect(k.notices.map((n) => n.kind)).toEqual(["failed", "interrupted"]);
-  expect(k.ops.counts()).toEqual({ approvals: 0, finished: 0 });
+  expect(k.ops.counts()).toEqual({ approvals: 0, questions: 0, finished: 0 });
 });
 
 test("check-in counts Play approvals waiting and work awaiting verification", () => {

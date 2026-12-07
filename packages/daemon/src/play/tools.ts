@@ -37,7 +37,15 @@ type Def = {
   description: string;
   parameters: {
     type: "object";
-    properties: Record<string, { type: string; description: string; enum?: readonly string[] }>;
+    properties: Record<
+      string,
+      {
+        type: string;
+        description: string;
+        enum?: readonly string[];
+        additionalProperties?: { type: string };
+      }
+    >;
     required?: readonly string[];
   };
 };
@@ -131,6 +139,24 @@ export const PLAY_TOOLS: readonly Def[] = [
     "The user accepts finished work as delivered. Needs a confirmToken and a spoken yes. It does not close the meeting promise in DAVE; offer that as a separate step afterwards.",
     { objectiveId: OBJ, ref: REF, ...CONFIRM },
   ),
+  def(
+    "answer_play_question",
+    "Answer a plain question a captain or coder in an EZ Coder channel is waiting on (list_waiting's play items with a questionId). Read the question and its options, take the user's answer in their words, then call once: it reads the answer back with a confirmToken; ask, and call again with the same answer, the token and userConfirmed true only after a yes. A riskyStep question is answered with answer_play_approval instead.",
+    {
+      questionId: str("The questionId from list_waiting. Optional when ref names it."),
+      ref: str(
+        "The user's words for the question when you have no id: 'the captain's question', 'the billing one'.",
+      ),
+      answer: str("The user's answer, in their words (one question)."),
+      answers: {
+        type: "object",
+        description:
+          "For a question with several parts: the answer to each, keyed by its question id.",
+        additionalProperties: { type: "string" },
+      },
+      ...CONFIRM,
+    },
+  ),
   def("list_channels", "List EZ Coder's Play channels (each with a captain coordinating work)."),
   def(
     "message_captain",
@@ -151,6 +177,7 @@ export const PLAY_INSTRUCTIONS = [
   "- Backlog objectives run only through EZ Coder Play, never as tasks. delegate_backlog_item or plan_backlog_item asks EZ Coder to plan (nothing runs). Read the plan with plan_backlog_item in two or three sentences (projects, jobs, order, risks), then ask one yes/no. Only after an explicit yes call start_planned_work with the confirmToken and userConfirmed true.",
   "- Keep these apart when you report: a recommendation (DAVE's idea, not started), a plan awaiting their yes, authorized or queued work, a claim (the coder says it's done), what was observed (commits, checks the runner ran), and verified (only when they verified it). Never say tests pass when only the coder claims it.",
   "- Approvals EZ Coder work waits on are in list_waiting under play: say the project, the action, why, the consequence and whether denying blocks delivery. Answer them with answer_play_approval; approving a risky step needs a confirmToken and a yes, denying does not. They are never approved automatically, whatever the approval policy says.",
+  "- Questions EZ Coder's captains and coders ask in ordinary channels are in list_waiting under play with a questionId. Read the question and options, take the user's answer, and answer with answer_play_question: it reads the answer back for a yes first. A riskyStep one is an approval, not a question.",
   "- Cancelling, resuming, retrying, widening scope, verifying and messaging a captain each need their own confirmToken and yes. Never reuse or invent tokens. If a result says stale, expired or replayed, check again and ask again.",
   "- After verify_work, you may offer closing the meeting promise in DAVE as a separate yes/no (check_backlog about 'review'); verification alone never closes it.",
 ].join("\n");
@@ -215,7 +242,7 @@ function gate<T>(r: ActResult<T>): ToolResult | undefined {
   return failure(r);
 }
 
-const PLAY_ID = /^(?:po|pj|pa|pg)_[A-Za-z0-9_-]{1,116}$/;
+const PLAY_ID = /^(?:po|pj|pa|pg|pq)_[A-Za-z0-9_-]{1,116}$/;
 const DAVE_ID = /^[a-f0-9]{16}$/;
 
 /** What the operator's words or the conversation picked, or the question to ask instead. */
@@ -306,6 +333,25 @@ function pickApproval(args: Record<string, unknown>, ctx: PlayToolContext): Pick
   const pending = new Set(ctx.play.cachedApprovals().map((a) => a.approvalId));
   const r = ctx.play.memory.resolve(said, ["approval"], (e) =>
     pending.size > 0 ? pending.has(e.id) : e.state === "pending",
+  );
+  if (r.ok)
+    return {
+      id: r.entry.id,
+      title: r.entry.title,
+      resolvedFrom: r.via === "words" ? "words" : "conversation",
+    };
+  if (!said && r.options.length === 0) return { none: true };
+  return clarify(r.question, r.options);
+}
+
+/** The open channel question an id, the operator's words or the conversation means. */
+function pickQuestion(args: Record<string, unknown>, ctx: PlayToolContext): Picked {
+  const said = words(args, "questionId");
+  const given = said ? undefined : text(args, "questionId", 120);
+  if (given) return { id: given };
+  const open = new Set(ctx.play.cachedQuestions().map((q) => q.requestId));
+  const r = ctx.play.memory.resolve(said, ["question"], (e) =>
+    open.size > 0 ? open.has(e.id) : e.state === "open",
   );
   if (r.ok)
     return {
@@ -531,6 +577,37 @@ export async function runPlayTool(
             ? "Approved."
             : "Denied. EZ Coder won't try another way around it.",
       });
+    }
+
+    case "answer_play_question": {
+      const picked = pickQuestion(args, ctx);
+      if ("ask" in picked) return picked.ask;
+      if (!("id" in picked)) return NEED_APPROVAL;
+      const questionId = picked.id;
+      const raw = args.answers;
+      const map =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? Object.fromEntries(
+              Object.entries(raw as Record<string, unknown>)
+                .filter((e): e is [string, string] => typeof e[1] === "string" && !!e[1].trim())
+                .slice(0, 10)
+                .map(([k, v]) => [k.slice(0, 80), v.slice(0, 4000)]),
+            )
+          : undefined;
+      const answer = text(args, "answer", 4000);
+      const spoken = map && Object.keys(map).length ? map : answer;
+      if (!spoken)
+        return good({
+          done: false,
+          needsAnswer: true,
+          say: "What's the answer?",
+          next: "Read the question and its options from list_waiting, then ask the user.",
+        });
+      play.memory.mention("question", questionId);
+      const r = await play.answerQuestion(questionId, spoken, operator(args));
+      const stop = gate(r);
+      if (stop || !r.ok) return withNote(stop ?? fail("It couldn't be answered."), picked);
+      return good({ answered: true, questionId, ...resolvedNote(picked), say: "Answered." });
     }
 
     case "control_work": {

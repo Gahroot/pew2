@@ -459,6 +459,12 @@ export async function handleMessage(raw: string, ctx: HandlerContext): Promise<v
         break;
       }
 
+      case "play.question": {
+        // As play.answer: the device is the one this connection proved.
+        reply(await (await daemon.voiceTasks()).playQuestion(message, ctx.deviceId));
+        break;
+      }
+
       case "voice.sync": {
         const voice = await daemon.voiceTasks();
         reply(await voice.state(message.since));

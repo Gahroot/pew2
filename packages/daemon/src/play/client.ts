@@ -178,6 +178,13 @@ export class PlayClient {
   problem?: PlayProblem;
   /** The version the healthy service reported. */
   version?: string;
+  /** What the healthy service said it supports (`/play/v1/health` `features`); empty for an older Play. */
+  features: ReadonlySet<string> = new Set();
+
+  /** Whether the running Play supports `feature` (e.g. "requests"). Older Play: never. */
+  supports(feature: string): boolean {
+    return this.features.has(feature);
+  }
 
   constructor(private readonly options: PlayClientOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -224,9 +231,15 @@ export class PlayClient {
       await r.response.body?.cancel().catch(() => undefined);
       return "down";
     }
-    const body = (await readJson(r.response, 64 * 1024)) as { version?: unknown } | undefined;
+    const body = (await readJson(r.response, 64 * 1024)) as
+      { version?: unknown; features?: unknown } | undefined;
     const version = typeof body?.version === "string" ? body.version.slice(0, 40) : undefined;
     this.version = version;
+    this.features = new Set(
+      Array.isArray(body?.features)
+        ? body.features.filter((f): f is string => typeof f === "string").slice(0, 50)
+        : [],
+    );
     if (
       version &&
       /^\d+\.\d+\.\d+/.test(version) &&

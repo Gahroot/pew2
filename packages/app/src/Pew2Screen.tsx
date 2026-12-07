@@ -1560,6 +1560,7 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
         onDismiss={tasks.view.store.canDismiss ? tasks.dismiss : undefined}
         work={work.view}
         onWorkTap={work.tap}
+        onWorkAnswer={work.answerQuestion}
         onWorkDismissError={work.dismissError}
         workFocusId={workFocusId}
         onWorkEvidence={(objectiveId) => setEvidence({ objectiveId })}

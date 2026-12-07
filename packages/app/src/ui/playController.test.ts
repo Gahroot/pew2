@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { playAttention, questionChoices, questionTakesText, showWork } from "../voice/playStore";
 import { createPlayController, type WorkView } from "./playController";
 
 function setup(online = true) {
@@ -211,4 +212,74 @@ test("artifacts: fetched once, answered to the asker, failures retried, lost fet
   c.reconnected();
   expect(view()?.artifacts.art_2).toBeUndefined();
   expect(view()?.artifacts.art_1?.status).toBe("ok");
+});
+
+const question = {
+  questionId: "pq_1",
+  channelId: "ch_1",
+  role: "captain",
+  project: "billing-api",
+  questions: [
+    {
+      id: "q1",
+      question: "Which database?",
+      kind: "choice",
+      options: [{ label: "Postgres", value: "pg" }, { label: "SQLite" }],
+    },
+  ],
+  riskyStep: false,
+};
+
+test("question cards: a tap sends play.question with a fresh nonce; the answer lands on the card", () => {
+  const { c, sent, view } = setup();
+  c.handleMessage({
+    t: "play.state",
+    available: true,
+    seq: 1,
+    objectives: [],
+    approvals: [],
+    questions: [question, { ...question, questionId: "pq_2", riskyStep: true }],
+  });
+  const store = view()!.store;
+  expect(Object.keys(store.questions)).toEqual(["pq_1", "pq_2"]);
+  expect(showWork(store)).toBe(true);
+  expect(playAttention(store)).toBe(1); // the risky step counts as its approval, not here
+  expect(questionChoices(store.questions.pq_1!)).toEqual([
+    { label: "Postgres", value: "pg" },
+    { label: "SQLite", value: "SQLite" },
+  ]);
+  expect(questionTakesText(store.questions.pq_1!)).toBe(true);
+
+  c.answerQuestion(store.questions.pq_2!, "yes"); // risky: never sent
+  c.answerQuestion(store.questions.pq_1!, "pg");
+  c.answerQuestion(store.questions.pq_1!, "pg"); // one at a time per card
+  expect(sent).toEqual([
+    {
+      t: "play.question",
+      requestId: "play-1",
+      nonce: expect.stringMatching(/^[0-9a-f]{32}$/),
+      questionId: "pq_1",
+      answers: { q1: "pg" },
+    },
+  ]);
+  expect(view()!.pending["question:pq_1"]).toBe(true);
+  c.handleMessage({
+    t: "play.answer",
+    requestId: "play-1",
+    ok: false,
+    reason: "not_pending",
+  });
+  expect(view()!.errors["question:pq_1"]).toBe("That was already answered or has moved on.");
+});
+
+test("an older daemon's snapshot (no questions field) leaves none", () => {
+  const { c, view } = setup();
+  c.handleMessage({ t: "play.state", available: true, seq: 1, objectives: [], approvals: [] });
+  expect(view()!.store.questions).toEqual({});
+  expect(
+    questionChoices({ ...question, questions: [{ id: "q", question: "Go?", kind: "confirm" }] }),
+  ).toEqual([
+    { label: "Yes", value: "Yes" },
+    { label: "No", value: "No" },
+  ]);
 });

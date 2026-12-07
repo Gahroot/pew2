@@ -7,7 +7,7 @@
  * request; an older daemon sends none, and then nothing here sends anything.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { emptyPlayStore, type Tap } from "../voice/playStore";
+import { emptyPlayStore, type PlayQuestion, type Tap } from "../voice/playStore";
 import { createPlayController, type PlayController, type WorkView } from "./playController";
 
 interface Options {
@@ -55,6 +55,10 @@ export function usePlayWork({ post, online, visible }: Options) {
     view,
     onFrame,
     tap: useCallback((tap: Tap) => get().tap(tap), []),
+    answerQuestion: useCallback(
+      (question: PlayQuestion, value: string) => get().answerQuestion(question, value),
+      [],
+    ),
     loadArtifact: useCallback((artifactId: string) => get().loadArtifact(artifactId), []),
     dismissError: useCallback((key: string) => get().dismissError(key), []),
     /** On unpair: forget everything tied to that machine. */

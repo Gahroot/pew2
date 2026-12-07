@@ -472,3 +472,78 @@ export function readProposal(v: unknown): Proposal | undefined {
     raw: r,
   };
 }
+
+/**
+ * A plain question a captain or coder in a Play channel waits on (`GET
+ * /play/v1/requests`, Play's requests tray). `riskyStep` ones are listed but
+ * never answered here: a risky step is an approval.
+ */
+export interface PlayRequestRec {
+  requestId: string;
+  channelId: string;
+  sessionId: string;
+  role: "captain" | "coder";
+  /** The coder's project path, when a coder asks. */
+  project?: string;
+  /** The first question's text. */
+  question: string;
+  /** The first question's option values. */
+  options: string[];
+  questions: {
+    id: string;
+    question: string;
+    kind: string;
+    detail?: string;
+    options?: { label: string; value?: string }[];
+    allowOther?: boolean;
+  }[];
+  askedAt: string;
+  riskyStep: boolean;
+}
+
+const REQUEST_ID = /^pq_[A-Za-z0-9]{1,60}$/;
+
+export function readRequest(v: unknown): PlayRequestRec | undefined {
+  const r = rec(v);
+  const requestId = str(r?.requestId, 80) ?? str(r?.id, 80);
+  const channelId = str(r?.channelId, 120);
+  if (!r || !requestId || !REQUEST_ID.test(requestId) || !channelId) return undefined;
+  const questions = list(r.questions)
+    .slice(0, 10)
+    .flatMap((q) => {
+      const id = str(q.id, 80);
+      if (!id) return [];
+      const options = list(q.options)
+        .slice(0, 20)
+        .flatMap((o) => {
+          const label = str(o.label, 200);
+          return label ? [{ label, ...opt("value", str(o.value, 200)) }] : [];
+        });
+      return [
+        {
+          id,
+          question: str(q.question, 1000) ?? "",
+          kind: str(q.kind, 20) ?? "text",
+          ...opt("detail", str(q.detail, 1000)),
+          ...(options.length ? { options } : null),
+          ...opt("allowOther", bool(q.allowOther)),
+        },
+      ];
+    });
+  const first = questions[0];
+  return {
+    requestId,
+    channelId,
+    sessionId: str(r.sessionId, 200) ?? str(r.session, 200) ?? "",
+    role: r.role === "coder" ? "coder" : "captain",
+    ...opt("project", projectPath(r.project)),
+    question: str(r.question, 1000) ?? first?.question ?? "",
+    options: strs(r.options, 20, 200).length
+      ? strs(r.options, 20, 200)
+      : (first?.options ?? []).map((o) => o.value ?? o.label),
+    questions,
+    askedAt: str(r.askedAt, 40) ?? "",
+    // Fail closed: anything not plainly false is treated as a risky step.
+    riskyStep: r.riskyStep !== false,
+  };
+}

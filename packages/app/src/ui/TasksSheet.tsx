@@ -35,7 +35,7 @@ import type { PewMood } from "../pew/engineBody";
 import type { DismissRequest } from "./taskController";
 import { WorkSection } from "./WorkSection";
 import type { WorkView } from "./playController";
-import { playAttention, showWork, type Tap } from "../voice/playStore";
+import { playAttention, showWork, type PlayQuestion, type Tap } from "../voice/playStore";
 
 interface Props {
   visible: boolean;
@@ -56,6 +56,8 @@ interface Props {
   /** EZ Coder Play work. Hidden until the daemon has sent `play.state` (an older one never does). */
   work?: WorkView;
   onWorkTap?: (tap: Tap) => void;
+  /** Answers a Play channel question from its card (absent: cards show without buttons). */
+  onWorkAnswer?: (question: PlayQuestion, value: string) => void;
   onWorkDismissError?: (key: string) => void;
   /** The objective a push or Pew pointed at. */
   workFocusId?: string;
@@ -398,6 +400,7 @@ export function TasksSheet({
   onDismiss,
   work,
   onWorkTap,
+  onWorkAnswer,
   onWorkDismissError,
   workFocusId,
   onWorkEvidence,
@@ -422,6 +425,7 @@ export function TasksSheet({
       <WorkSection
         work={work}
         onTap={onWorkTap}
+        onAnswer={onWorkAnswer}
         onDismissError={onWorkDismissError ?? (() => {})}
         focusId={workFocusId}
         onEvidence={onWorkEvidence}

@@ -12,7 +12,7 @@
  * Shown only when the daemon sent `play.state` (an older one never does).
  */
 import { useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { theme } from "../theme";
 import { haptics } from "./haptics";
@@ -24,13 +24,18 @@ import {
   looseApprovals,
   objectiveControls,
   objectiveTimeline,
+  openQuestions,
   orderedObjectives,
+  questionChoices,
+  questionKey,
+  questionTakesText,
   pendingApprovals,
   stageOf,
   tapKey,
   type ObjectiveControl,
   type PlayApproval,
   type PlayObjective,
+  type PlayQuestion,
   type PlayStore,
   type Tap,
   type Tone,
@@ -45,6 +50,8 @@ interface Props {
   focusId?: string;
   /** Opens the evidence viewer for one objective. */
   onEvidence?: (objectiveId: string) => void;
+  /** Answers a channel question; absent, question cards only show. */
+  onAnswer?: (question: PlayQuestion, value: string) => void;
 }
 
 const TONE: Record<Tone, string> = {
@@ -230,6 +237,105 @@ function ApprovalCard({
             />
           )}
           <Pill label="Deny" onPress={() => onTap({ action: "deny", approval })} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/**
+ * A plain question a captain or coder waits on: tap an option (or type an
+ * answer) and it goes straight back. A risky step only shows here; it is
+ * answered on its approval card or at the computer.
+ */
+function QuestionCard({
+  question,
+  pending,
+  error,
+  onAnswer,
+  onDismissError,
+}: {
+  question: PlayQuestion;
+  pending: boolean;
+  error?: string;
+  onAnswer?: Props["onAnswer"];
+  onDismissError: () => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const choices = questionChoices(question);
+  const takesText = questionTakesText(question);
+  const who = question.role === "coder" ? "Coder" : "Captain";
+  const several = question.questions.length > 1;
+  return (
+    <View style={styles.question}>
+      <View style={styles.approvalHead}>
+        <Ionicons name="chatbubble-ellipses-outline" size={16} color={theme.color.accent} />
+        <Text style={[styles.approvalKind, { color: theme.color.accent }]}>{`${who} asks`}</Text>
+        {question.project ? (
+          <Text style={styles.approvalProject} numberOfLines={1}>
+            {question.project}
+          </Text>
+        ) : null}
+      </View>
+      {question.questions.map((q) => (
+        <View key={q.id} style={styles.stackTight}>
+          <Text style={styles.approvalText}>{q.question}</Text>
+          {q.detail ? <Text style={styles.dim}>{q.detail}</Text> : null}
+          {several && q.options?.length ? (
+            <Text style={styles.dim}>{q.options.map((o) => o.label).join(" · ")}</Text>
+          ) : null}
+        </View>
+      ))}
+      {question.riskyStep ? (
+        <Text style={styles.dim}>
+          A risky step: answer it on its approval card or at the computer.
+        </Text>
+      ) : several ? (
+        <Text style={styles.dim}>Several parts: answer by talking to Pew, or at the computer.</Text>
+      ) : null}
+      {error ? <ErrorLine text={error} onDismiss={onDismissError} /> : null}
+      {!onAnswer || question.riskyStep || several ? null : pending ? (
+        <View style={styles.row}>
+          <ActivityIndicator color={theme.color.text} />
+          <Text style={styles.dim}>Sending to your computer…</Text>
+        </View>
+      ) : (
+        <View style={styles.stack}>
+          {choices.length ? (
+            <View style={styles.row}>
+              {choices.map((c) => (
+                <Pill
+                  key={c.value}
+                  kind="primary"
+                  label={c.label}
+                  onPress={() => onAnswer(question, c.value)}
+                />
+              ))}
+            </View>
+          ) : null}
+          {takesText ? (
+            <View style={styles.row}>
+              <TextInput
+                style={styles.input}
+                value={draft}
+                onChangeText={setDraft}
+                placeholder={choices.length ? "Or type an answer" : "Type an answer"}
+                placeholderTextColor={theme.color.textFaint}
+                accessibilityLabel="Answer"
+                maxLength={4000}
+                multiline
+              />
+              <Pill
+                kind="primary"
+                label="Send"
+                onPress={() => {
+                  if (!draft.trim()) return;
+                  onAnswer(question, draft);
+                  setDraft("");
+                }}
+              />
+            </View>
+          ) : null}
         </View>
       )}
     </View>
@@ -453,11 +559,12 @@ function ObjectiveCard({
   );
 }
 
-export function WorkSection({ work, onTap, onDismissError, focusId, onEvidence }: Props) {
+export function WorkSection({ work, onTap, onDismissError, focusId, onEvidence, onAnswer }: Props) {
   const { store } = work;
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const objectives = orderedObjectives(store, focusId);
   const loose = looseApprovals(store);
+  const questions = openQuestions(store);
   const openByDefault = (o: PlayObjective) => o.objectiveId === focusId || stageOf(o).needsYou;
   return (
     <View style={styles.stack}>
@@ -467,6 +574,16 @@ export function WorkSection({ work, onTap, onDismissError, focusId, onEvidence }
           {store.reason ?? "EZ Coder Play isn't reachable. This is the last known state."}
         </Text>
       ) : null}
+      {questions.map((q) => (
+        <QuestionCard
+          key={q.questionId}
+          question={q}
+          pending={work.pending[questionKey(q)] === true}
+          error={work.errors[questionKey(q)]}
+          onAnswer={onAnswer}
+          onDismissError={() => onDismissError(questionKey(q))}
+        />
+      ))}
       {loose.map((a) => (
         <ApprovalCard
           key={a.approvalId}
@@ -501,6 +618,23 @@ export function WorkSection({ work, onTap, onDismissError, focusId, onEvidence }
 
 const styles = StyleSheet.create({
   stack: { gap: theme.space(2) },
+  stackTight: { gap: 4 },
+  question: {
+    gap: theme.space(2),
+    padding: theme.space(3),
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.color.accent + "1a",
+  },
+  input: {
+    flex: 1,
+    minHeight: theme.size.touch,
+    color: theme.color.text,
+    fontSize: theme.font.body,
+    paddingHorizontal: theme.space(3),
+    paddingVertical: theme.space(2),
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.color.surfacePressed,
+  },
   row: { flexDirection: "row", gap: theme.space(2), alignItems: "center", flexWrap: "wrap" },
   sectionTitle: {
     color: theme.color.textDim,

@@ -21,7 +21,10 @@ import {
   readApproval,
   readEvent,
   readObjective,
+  readRequest,
+  str,
   type PlayApprovalRec,
+  type PlayRequestRec,
   type PlayEventRec,
   type PlayObjectiveRec,
 } from "./types.js";
@@ -30,6 +33,8 @@ export interface PlayUpdate {
   event: PlayEventRec;
   objective?: PlayObjectiveRec;
   approval?: PlayApprovalRec;
+  /** A question opened in a Play channel (`request.opened`), as Play lists it. */
+  request?: PlayRequestRec;
   /** False for silent catch-up; true for news worth announcing. */
   notify: boolean;
 }
@@ -68,6 +73,7 @@ const sleepFor = (ms: number, signal: AbortSignal) =>
 export class PlayWatcher {
   private readonly objectives = new Map<string, PlayObjectiveRec>();
   private readonly approvals = new Map<string, PlayApprovalRec>();
+  private readonly requests = new Map<string, PlayRequestRec>();
   private abort?: AbortController;
   private running?: Promise<void>;
   private chain: Promise<void> = Promise.resolve();
@@ -97,6 +103,37 @@ export class PlayWatcher {
       .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
   }
 
+  /** Open questions from Play channels, oldest first (empty with an older Play). */
+  openRequests(): PlayRequestRec[] {
+    return [...this.requests.values()].sort((a, b) => a.askedAt.localeCompare(b.askedAt));
+  }
+
+  /** A question is no longer open (answered here or anywhere). */
+  dropRequest(requestId: string): void {
+    this.requests.delete(requestId);
+  }
+
+  /**
+   * Re-read Play's open questions when it supports them (`features` has
+   * "requests"); an older Play is skipped silently and leaves none. False only
+   * when a supporting Play didn't answer.
+   */
+  async refreshRequests(): Promise<boolean> {
+    const { client } = this.options;
+    if (!client.supports("requests")) {
+      this.requests.clear();
+      return true;
+    }
+    const r = await client.call("GET", "/play/v1/requests", undefined, { start: false });
+    if (!r.ok) return false;
+    this.requests.clear();
+    for (const raw of itemsOf(r.value, "requests")) {
+      const q = readRequest(raw);
+      if (q) this.requests.set(q.requestId, q);
+    }
+    return true;
+  }
+
   /** Remember an objective Pew just read or changed, without waiting for its event. */
   putObjective(objective: PlayObjectiveRec): void {
     this.objectives.set(objective.objectiveId, objective);
@@ -115,6 +152,8 @@ export class PlayWatcher {
       client.call("GET", "/play/v1/approvals?state=pending", undefined, { start: false }),
     ]);
     if (!objectives.ok || !approvals.ok) return false;
+    // Questions are extra: a failure to list them never fails the snapshot.
+    await this.refreshRequests();
     this.objectives.clear();
     for (const raw of itemsOf(objectives.value, "objectives")) {
       const o = readObjective(raw);
@@ -211,6 +250,14 @@ export class PlayWatcher {
       if (approval) this.putApproval(approval);
       else if (event.type !== "approval.requested") this.approvals.delete(event.approvalId);
     }
+    let request: PlayRequestRec | undefined;
+    if (event.type.startsWith("request.")) {
+      const requestId = str(event.data.requestId, 80);
+      if (event.type === "request.opened") {
+        await this.refreshRequests();
+        request = requestId ? this.requests.get(requestId) : undefined;
+      } else if (requestId) this.requests.delete(requestId);
+    }
     // A second event with the same seq may have raced in while we fetched.
     if (event.seq <= auth.cursor) return undefined;
     auth.setCursor(event.seq);
@@ -218,6 +265,7 @@ export class PlayWatcher {
       event,
       ...(objective ? { objective } : null),
       ...(approval ? { approval } : null),
+      ...(request ? { request } : null),
       notify: !this.silent,
     };
     this.options.onUpdate?.(update);
