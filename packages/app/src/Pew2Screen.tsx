@@ -60,6 +60,7 @@ import { TasksSheet } from "./ui/TasksSheet";
 import { ProjectDashboard } from "./ui/ProjectDashboard";
 import { useVoiceTasks } from "./ui/useVoiceTasks";
 import { usePlayWork } from "./ui/usePlayWork";
+import { EvidenceSheet } from "./ui/EvidenceSheet";
 import { playAttention } from "./voice/playStore";
 import { isRepeatLink, parseVoiceLink } from "./voice/deepLink";
 import { summarize } from "./voice/taskBoard";
@@ -153,6 +154,16 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
   const work = usePlayWork({ post: daemon.post, online: daemon.status === "online", visible: tasks.sheetOpen });
   playFrame.current = work.onFrame;
   const [workFocusId, setWorkFocusId] = useState<string | undefined>(undefined);
+  /** The objective whose evidence is open, and what Pew asked to show first. */
+  const [evidence, setEvidence] = useState<{ objectiveId: string; highlight?: string[] } | undefined>(undefined);
+  // `show_evidence` on a call: put that evidence in front of the user, once per request.
+  const shownEvidence = useRef(0);
+  const showRequest = work.view.store.show;
+  useEffect(() => {
+    if (!showRequest || showRequest.n === shownEvidence.current) return;
+    shownEvidence.current = showRequest.n;
+    setEvidence({ objectiveId: showRequest.objectiveId, highlight: showRequest.artifactIds });
+  }, [showRequest]);
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(() => __DEV__ && process.env.EXPO_PUBLIC_DEV_SHEET === "voice");
   // Development only: `EXPO_PUBLIC_DEV_SHEET=voice-chat` opens the newest
@@ -1539,6 +1550,16 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
         onWorkTap={work.tap}
         onWorkDismissError={work.dismissError}
         workFocusId={workFocusId}
+        onWorkEvidence={(objectiveId) => setEvidence({ objectiveId })}
+      />
+      {/* After Tasks, which opens it, so it paints on top. */}
+      <EvidenceSheet
+        visible={evidence !== undefined}
+        objective={evidence ? work.view.store.objectives[evidence.objectiveId] : undefined}
+        artifacts={work.view.artifacts}
+        highlight={evidence?.highlight}
+        onLoad={work.loadArtifact}
+        onClose={() => setEvidence(undefined)}
       />
       {/* After the Tasks sheet, not before: it opens from that sheet's Projects
           button, and a sheet earlier in the tree paints underneath it. */}

@@ -2,10 +2,13 @@ import { expect, test } from "bun:test";
 import { wire } from "@pew2/protocol";
 import {
   answerFrame,
+  artifactFileName,
+  artifactsByJob,
   approvalNeedsConfirm,
   artifactShow,
   emptyPlayStore,
   evidenceLines,
+  evictArtifacts,
   focusObjective,
   jobRows,
   newNonce,
@@ -375,4 +378,35 @@ test("a Play push leads to its Work item", () => {
   expect(focusObjective(s, { approvalId: "pa_9" })).toBe("po_7");
   expect(focusObjective(s, { objectiveId: "po_2", approvalId: "pa_9" })).toBe("po_2");
   expect(focusObjective(s, {})).toBeUndefined();
+});
+
+test("artifact cache keeps the newest and drops the oldest past the cap", () => {
+  const ok = (n: number) => ({ status: "ok" as const, mimeType: "image/png", data: "x".repeat(n) });
+  const entries = { a: ok(5), b: ok(5), c: { status: "loading" as const }, d: ok(20) };
+  expect(evictArtifacts(entries, ["a", "b", "c", "d"], 24)).toEqual(["a", "b"]);
+  expect(evictArtifacts(entries, ["a", "b", "c", "d"], 26)).toEqual(["a"]);
+  expect(evictArtifacts(entries, ["a", "b", "c", "d"], 30)).toEqual([]);
+  expect(evictArtifacts({ d: ok(99) }, ["d"], 10)).toEqual([]);
+});
+
+test("artifact file names are safe and typed by their bytes", () => {
+  expect(artifactFileName("Run log: final!.txt", "text/plain")).toBe("Run-log-final.txt");
+  expect(artifactFileName("demo", "video/mp4")).toBe("demo.mp4");
+  expect(artifactFileName("../../etc/passwd")).toBe("etc-passwd.bin");
+  expect(artifactFileName("report.html")).toBe("report.html");
+  expect(artifactFileName("", "image/png")).toBe("evidence.png");
+});
+
+test("artifacts group by their job; ones without a known job go last", () => {
+  const o = objective({
+    jobs: [wire.PlayJob.parse({ jobId: "pj_1", title: "t", project: "p", state: "completed" })],
+    artifacts: [
+      { artifactId: "a1", kind: "image", name: "a", jobId: "pj_1" },
+      { artifactId: "a2", kind: "report", name: "b" },
+    ],
+  });
+  expect(artifactsByJob(o).map((g) => [g.jobId, g.artifacts.map((a) => a.artifactId)])).toEqual([
+    ["pj_1", ["a1"]],
+    [undefined, ["a2"]],
+  ]);
 });

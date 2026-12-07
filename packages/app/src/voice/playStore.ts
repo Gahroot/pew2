@@ -545,6 +545,82 @@ export function reportText(data: string, maxChars = 60_000): { text: string; tru
 
 export const dataUri = (mimeType: string, data: string) => `data:${mimeType};base64,${data}`;
 
+const EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/heic": "heic",
+  "video/mp4": "mp4",
+  "video/quicktime": "mov",
+  "video/webm": "webm",
+  "text/plain": "txt",
+  "text/markdown": "md",
+  "text/html": "html",
+  "application/json": "json",
+  "application/pdf": "pdf",
+};
+
+/** A safe file name for saving an artifact: its own name, cleaned, with an extension its bytes agree with. */
+export function artifactFileName(name: string, mimeType?: string): string {
+  const ext = EXT[(mimeType ?? "").toLowerCase().split(";")[0]?.trim() ?? ""];
+  const own = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1];
+  const base =
+    name
+      .replace(/\.[a-z0-9]{1,8}$/i, "")
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^[-.]+|[-.]+$/g, "")
+      .slice(0, 80) || "evidence";
+  return `${base}.${ext ?? own ?? "bin"}`;
+}
+
+/** One artifact's bytes as the phone holds them. */
+export type ArtifactEntry =
+  | { status: "loading" }
+  | { status: "ok"; mimeType: string; name?: string; data: string }
+  | { status: "failed"; error: string };
+
+/** Base64 characters of artifacts kept on the phone at once; the oldest go first. */
+export const ARTIFACT_CACHE_CHARS = 32 * 1024 * 1024;
+
+/**
+ * Keep loaded artifacts under the cap, oldest first out (`order` is oldest
+ * first). The newest is always kept, however large: it is what is on screen.
+ * Returns the ids to drop.
+ */
+export function evictArtifacts(
+  entries: Readonly<Record<string, ArtifactEntry>>,
+  order: readonly string[],
+  cap = ARTIFACT_CACHE_CHARS,
+): string[] {
+  const loaded = order.filter((id) => entries[id]?.status === "ok");
+  let total = loaded.reduce(
+    (n, id) =>
+      n + (entries[id]?.status === "ok" ? (entries[id] as { data: string }).data.length : 0),
+    0,
+  );
+  const drop: string[] = [];
+  for (const id of loaded.slice(0, -1)) {
+    if (total <= cap) break;
+    const entry = entries[id];
+    if (entry?.status === "ok") total -= entry.data.length;
+    drop.push(id);
+  }
+  return drop;
+}
+
+/** The objective's artifacts that belong to one job, and those that belong to none. */
+export function artifactsByJob(o: PlayObjective): { jobId?: string; artifacts: PlayArtifact[] }[] {
+  const known = new Set(o.jobs.map((j) => j.jobId));
+  const groups: { jobId?: string; artifacts: PlayArtifact[] }[] = o.jobs.map((j) => ({
+    jobId: j.jobId,
+    artifacts: o.artifacts.filter((a) => a.jobId === j.jobId),
+  }));
+  const loose = o.artifacts.filter((a) => !a.jobId || !known.has(a.jobId));
+  if (loose.length) groups.push({ artifacts: loose });
+  return groups;
+}
+
 // ---- taps ------------------------------------------------------------------------------
 
 export type AnswerAction = wire.PlayAnswer["action"];

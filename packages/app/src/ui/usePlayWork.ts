@@ -18,7 +18,12 @@ interface Options {
 }
 
 export function usePlayWork({ post, online, visible }: Options) {
-  const [view, setView] = useState<WorkView>({ store: emptyPlayStore, pending: {}, errors: {} });
+  const [view, setView] = useState<WorkView>({
+    store: emptyPlayStore,
+    pending: {},
+    errors: {},
+    artifacts: {},
+  });
   const postRef = useRef(post);
   postRef.current = post;
   const controller = useRef<PlayController | null>(null);
@@ -50,6 +55,7 @@ export function usePlayWork({ post, online, visible }: Options) {
     view,
     onFrame,
     tap: useCallback((tap: Tap) => get().tap(tap), []),
+    loadArtifact: useCallback((artifactId: string) => get().loadArtifact(artifactId), []),
     dismissError: useCallback((key: string) => get().dismissError(key), []),
     /** On unpair: forget everything tied to that machine. */
     clear: useCallback(() => get().clear(), []),

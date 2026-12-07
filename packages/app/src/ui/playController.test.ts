@@ -157,3 +157,58 @@ test("refresh asks a known daemon; clear forgets everything", () => {
   expect(view()?.store.known).toBe(false);
   expect(view()?.store.objectives).toEqual({});
 });
+
+test("artifacts: fetched once, answered to the asker, failures retried, lost fetches forgotten", () => {
+  const { c, sent, view } = setup();
+  c.loadArtifact("art_1");
+  expect(sent).toEqual([]); // older daemon: nothing sent
+  c.handleMessage({
+    t: "play.state",
+    available: true,
+    seq: 1,
+    objectives: [objective],
+    approvals: [],
+  });
+  c.loadArtifact("art_1");
+  c.loadArtifact("art_1");
+  expect(sent).toEqual([{ t: "play.artifact", requestId: "art-1", artifactId: "art_1" }]);
+  expect(view()?.artifacts.art_1).toEqual({ status: "loading" });
+  // A reply naming another artifact for the same request is ignored.
+  c.handleMessage({
+    t: "play.artifact",
+    requestId: "art-1",
+    artifactId: "art_2",
+    ok: true,
+    data: "AA==",
+  });
+  expect(view()?.artifacts.art_1).toEqual({ status: "loading" });
+  c.handleMessage({
+    t: "play.artifact",
+    requestId: "art-1",
+    artifactId: "art_1",
+    ok: true,
+    mimeType: "image/png",
+    name: "a.png",
+    data: "iVBO",
+  });
+  expect(view()?.artifacts.art_1).toEqual({
+    status: "ok",
+    mimeType: "image/png",
+    name: "a.png",
+    data: "iVBO",
+  });
+  c.loadArtifact("art_2");
+  c.handleMessage({
+    t: "play.artifact",
+    requestId: "art-2",
+    artifactId: "art_2",
+    ok: false,
+    error: "Too big.",
+  });
+  expect(view()?.artifacts.art_2).toEqual({ status: "failed", error: "Too big." });
+  c.loadArtifact("art_2");
+  expect(sent.at(-1)).toEqual({ t: "play.artifact", requestId: "art-3", artifactId: "art_2" });
+  c.reconnected();
+  expect(view()?.artifacts.art_2).toBeUndefined();
+  expect(view()?.artifacts.art_1?.status).toBe("ok");
+});

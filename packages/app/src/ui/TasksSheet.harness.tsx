@@ -170,6 +170,7 @@ const WORK: WorkView = {
   }),
   pending: {},
   errors: {},
+  artifacts: {},
 };
 
 export default function TasksSheetHarness() {

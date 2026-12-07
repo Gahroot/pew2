@@ -14,10 +14,12 @@ import { wire } from "@pew2/protocol";
 import {
   answerFrame,
   emptyPlayStore,
+  evictArtifacts,
   newNonce,
   reducePlay,
   refusalText,
   tapKey,
+  type ArtifactEntry,
   type PlayAction,
   type PlayStore,
   type Tap,
@@ -29,6 +31,8 @@ export interface WorkView {
   pending: Record<string, true>;
   /** Card keys with a refused tap, in plain words. */
   errors: Record<string, string>;
+  /** Evidence bytes fetched for the viewer, by artifact id. */
+  artifacts: Record<string, ArtifactEntry>;
 }
 
 export interface PlayDeps {
@@ -60,11 +64,17 @@ export function createPlayController(deps: PlayDeps) {
   let errors: Record<string, string> = {};
   /** A `play.state` asked for after a gap and not yet answered. */
   let syncAsked = false;
+  let artifacts: Record<string, ArtifactEntry> = {};
+  /** Artifact ids, oldest fetch first, for eviction. */
+  let artifactOrder: string[] = [];
+  /** requestId -> artifactId. */
+  const fetching = new Map<string, string>();
 
   const view = (): WorkView => ({
     store,
     pending: Object.fromEntries([...inFlight.values()].map((key) => [key, true as const])),
     errors,
+    artifacts,
   });
   const publish = () => deps.onChange(view());
 
@@ -108,6 +118,25 @@ export function createPlayController(deps: PlayDeps) {
       publish();
     },
 
+    /**
+     * Fetch one artifact's bytes. Already held or on its way: nothing is sent.
+     * A failed one is asked for again. Answered to this phone only.
+     */
+    loadArtifact(artifactId: string): void {
+      if (!store.known) return;
+      const held = artifacts[artifactId];
+      if (held && held.status !== "failed") return;
+      const requestId = `art-${newId()}`;
+      const sent = deps.send({ t: "play.artifact", requestId, artifactId });
+      if (sent) fetching.set(requestId, artifactId);
+      artifacts = {
+        ...artifacts,
+        [artifactId]: sent ? { status: "loading" } : { status: "failed", error: UNREACHABLE },
+      };
+      artifactOrder = [...artifactOrder.filter((id) => id !== artifactId), artifactId];
+      publish();
+    },
+
     dismissError(key: string): void {
       if (!(key in errors)) return;
       setError(key, undefined);
@@ -125,9 +154,16 @@ export function createPlayController(deps: PlayDeps) {
      * second tap safe, and the daemon refuses one on something already answered.
      */
     reconnected(): void {
-      if (inFlight.size === 0) return;
+      if (inFlight.size === 0 && fetching.size === 0) return;
       for (const key of inFlight.values()) setError(key, LOST);
       inFlight.clear();
+      // A fetch lost with the socket is simply asked for again on the next look.
+      if (fetching.size > 0) {
+        const next = { ...artifacts };
+        for (const artifactId of fetching.values()) delete next[artifactId];
+        artifacts = next;
+        fetching.clear();
+      }
       publish();
     },
 
@@ -136,6 +172,9 @@ export function createPlayController(deps: PlayDeps) {
       inFlight.clear();
       errors = {};
       syncAsked = false;
+      fetching.clear();
+      artifacts = {};
+      artifactOrder = [];
       store = reducePlay(store, { type: "clear" });
       publish();
     },
@@ -161,6 +200,33 @@ export function createPlayController(deps: PlayDeps) {
           inFlight.delete(parsed.data.requestId);
           // A success needs no words: the snapshot that follows redraws the card.
           setError(key, parsed.data.ok ? undefined : refusalText(parsed.data));
+          publish();
+          return;
+        }
+        case "play.artifact": {
+          const parsed = wire.PlayArtifactData.safeParse(message);
+          if (!parsed.success) return;
+          const d = parsed.data;
+          const artifactId = fetching.get(d.requestId);
+          if (artifactId === undefined || artifactId !== d.artifactId) return;
+          fetching.delete(d.requestId);
+          const entry: ArtifactEntry =
+            d.ok && d.data
+              ? {
+                  status: "ok",
+                  mimeType: d.mimeType ?? "application/octet-stream",
+                  ...(d.name ? { name: d.name } : null),
+                  data: d.data,
+                }
+              : { status: "failed", error: d.error ?? "Your computer couldn't send that file." };
+          artifacts = { ...artifacts, [artifactId]: entry };
+          const drop = evictArtifacts(artifacts, artifactOrder);
+          if (drop.length) {
+            const next = { ...artifacts };
+            for (const id of drop) delete next[id];
+            artifacts = next;
+            artifactOrder = artifactOrder.filter((id) => !drop.includes(id));
+          }
           publish();
           return;
         }
