@@ -8,6 +8,7 @@
  */
 import { coalesce } from "./classify.js";
 import { BACKLOG_TOOLS, runBacklogTool, backlogToolName, type DaveClient } from "./dave.js";
+import type { PlayOps } from "../play/service.js";
 import { isDaveProject, routeDave } from "./daveIntent.js";
 import { noteToolCall, REFERENCE_TOOLS, resolveReference, runReferenceTool, type FocusGoal, type ResolveContext } from "./focus.js";
 import { GOAL_TOOLS, isGoalTool, runGoalTool, type GoalToolContext } from "./goalTools.js";
@@ -286,6 +287,8 @@ export interface ToolDeps {
   approvalPolicy?: { get: () => ApprovalPolicy; set: (p: ApprovalPolicy) => void };
   /** DAVE, asked only when the model calls a DAVE tool; absent when turned off. */
   dave?: DaveClient;
+  /** EZ Coder Play, where backlog work runs; absent when turned off. */
+  play?: PlayOps;
   /** Make a new worktree of a main checkout; absent means voice cannot (older hosts, tests). */
   createWorktree?: (root: string, branch?: string) => Promise<Result<CreatedWorktree>>;
   /** Linked worktrees git has on record for a main checkout. */
@@ -765,6 +768,7 @@ export class ToolExecutor {
         orchestrator,
         confirm: this.confirm,
         now: this.deps.now ?? Date.now,
+        ...(this.deps.play ? { play: this.deps.play } : null),
       });
     }
 

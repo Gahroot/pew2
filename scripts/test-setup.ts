@@ -61,3 +61,7 @@ if (inherited) {
     }
   });
 }
+
+// No test daemon follows (or starts) the developer's real EZ Coder Play
+// service. Tests that need Play inject a fake (`packages/daemon/src/play/fakePlay.ts`).
+process.env.PEW2_PLAY ??= "off";

@@ -1,0 +1,885 @@
+/**
+ * Pew's side of EZ Coder Play: what the operator authorized, turned into
+ * signed grants, and what Play is doing, turned into cards and news.
+ *
+ * The one rule this file exists to keep (contract §2): a grant is minted only
+ * from genuine operator interaction —
+ *  - a spoken yes: the voice tool passes the `confirmToken` it was given and
+ *    `userConfirmed: true`, and THIS file redeems the single-use token against
+ *    the exact subject (`play-exec:<objectiveId>:<planHash>`, ...). A token for
+ *    one plan cannot start another, and a changed plan needs a new yes;
+ *  - a tap on the paired phone: `tap()` is the only path that mints with
+ *    `via: "phone"`, it needs the device id the connection proved in its
+ *    `hello`, refuses a nonce it has seen, and re-checks the hash the card
+ *    showed against Play's live state.
+ * Nothing read from DAVE, Play events, agent text or transcripts reaches a
+ * mint: those only ever choose WHICH subject a question is about.
+ *
+ * Deny, pause and a plan request (read-only captain turns) need no token —
+ * they cannot start or widen work. Risky approve, scope, start, cancel,
+ * resume, retry, verify and messages to a captain all do.
+ */
+import { join } from "node:path";
+import { wire } from "@pew2/protocol";
+import { redactSecrets, speakable } from "../voice/safety.js";
+import { ConfirmationTokens } from "../voice/safety.js";
+import { AuthStore } from "./authStore.js";
+import { sha256Hex } from "./canonical.js";
+import {
+  fail,
+  PlayClient,
+  playConfig,
+  spawnPlayService,
+  type PlayFailure,
+  type PlayResult,
+} from "./client.js";
+import { mintGrant, type Grant, type GrantKind, type GrantVia } from "./grants.js";
+import { PlayWatcher, type PlayUpdate } from "./sync.js";
+import {
+  itemsOf,
+  readApproval,
+  readChannel,
+  readObjective,
+  type PlayApprovalRec,
+  type PlayChannelRec,
+  type PlayJobRec,
+  type PlayObjectiveRec,
+  type Proposal,
+} from "./types.js";
+
+/** What the voice tool hands over for a spoken yes. Never a phone. */
+export interface VoiceOperator {
+  operatorId: string;
+  confirmToken?: string;
+  userConfirmed?: boolean;
+}
+
+interface Operator {
+  id: string;
+  via: GrantVia;
+}
+
+export type Needs = {
+  ok: false;
+  reason: "needs_confirm";
+  confirmToken: string;
+  say: string;
+  stale?: boolean;
+};
+export type ActResult<T> = PlayResult<T> | Needs;
+
+/** One thing worth telling the operator about now. */
+export interface PlayNotice {
+  kind: "approval" | "scope" | "blocked" | "failed" | "interrupted" | "completed";
+  title: string;
+  body: string;
+  objectiveId?: string;
+  approvalId?: string;
+}
+
+export interface PlayOpsDeps {
+  client: PlayClient;
+  auth: AuthStore;
+  /** Broadcast to every connected phone. */
+  emit?: (message: unknown) => void;
+  /** Push + live-call note. */
+  notify?: (notice: PlayNotice) => void;
+  confirm?: ConfirmationTokens;
+  now?: () => number;
+  watcher?: { minRetryMs?: number; maxRetryMs?: number };
+}
+
+// ---- subjects for spoken confirmation ----------------------------------------
+
+export const execSubject = (objectiveId: string, planHash: string) =>
+  `play-exec:${objectiveId}:${planHash}`;
+export const approveSubject = (approvalId: string, actionHash: string) =>
+  `play-approve:${approvalId}:${actionHash}`;
+export const scopeSubject = (approvalId: string, actionHash: string) =>
+  `play-scope:${approvalId}:${actionHash}`;
+export const controlSubject = (objectiveId: string, action: string, jobId?: string) =>
+  `play-control:${objectiveId}:${action}:${jobId ?? ""}`;
+export const verifySubject = (objectiveId: string, evidenceHash: string) =>
+  `play-verify:${objectiveId}:${evidenceHash}`;
+export const messageSubject = (channelId: string, text: string) =>
+  `play-msg:${channelId}:${sha256Hex(text).slice(0, 16)}`;
+
+export type ControlAction = "cancel" | "pause" | "resume" | "retry_job";
+/** Control actions that start or end work need a spoken yes; pause only holds it. */
+const CONTROL_NEEDS_YES: ReadonlySet<ControlAction> = new Set(["cancel", "resume", "retry_job"]);
+
+const FAILING_JOB = new Set(["blocked", "failed", "interrupted"]);
+const base = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
+const clean = (text: string | undefined, max: number) => redactSecrets(text ?? "").slice(0, max);
+
+// ---- plain-words stage -------------------------------------------------------
+
+/** Observed facts from a job's evidence, apart from what the coder claims. */
+export function evidenceCounts(job: PlayJobRec) {
+  const e = job.evidence;
+  const observed = e?.checks.filter((c) => c.observed) ?? [];
+  return {
+    commits: e?.commits.length ?? 0,
+    changedFiles: e?.changedFiles.length ?? 0,
+    checksObserved: observed.length,
+    checksObservedPassed: observed.filter((c) => c.exitCode === 0).length,
+    checksClaimed: e?.checks.filter((c) => !c.observed).length ?? 0,
+    criteriaClaimedPass: e?.criteria.filter((c) => c.status === "claimed_pass").length ?? 0,
+    criteriaTotal: e?.criteria.length ?? 0,
+    ...(e?.branch ? { branch: e.branch } : null),
+    risks: e?.risks ?? [],
+    blockers: e?.blockers ?? [],
+  };
+}
+
+/**
+ * Where an objective stands, in the words the operator should hear: what is
+ * only a plan, what they authorized, what is queued, what a coder claims,
+ * what git and the runner observed, and what they verified.
+ */
+export function stageOf(o: PlayObjectiveRec): string {
+  if (o.paused && !["completed", "verified", "failed", "cancelled"].includes(o.state))
+    return "paused";
+  switch (o.state) {
+    case "planning":
+      return "planning";
+    case "awaiting_approval":
+      return "plan ready, not authorized";
+    case "authorized":
+      return "authorized, queued";
+    case "running": {
+      const running = o.jobs.filter((j) => j.state === "running").length;
+      const queued = o.jobs.filter((j) => j.state === "queued" || j.state === "planned").length;
+      return `running (${running} running, ${queued} queued)`;
+    }
+    case "blocked":
+      return "blocked";
+    case "completed": {
+      const observed = o.jobs.some(
+        (j) => evidenceCounts(j).commits > 0 || evidenceCounts(j).checksObserved > 0,
+      );
+      return observed ? "claimed done, observed, not verified" : "claimed done, not verified";
+    }
+    case "verified":
+      return "verified";
+    default:
+      return o.state.replace(/_/g, " ");
+  }
+}
+
+// ---- the service ---------------------------------------------------------------
+
+export class PlayOps {
+  readonly client: PlayClient;
+  readonly auth: AuthStore;
+  readonly watcher: PlayWatcher;
+  readonly confirm: ConfirmationTokens;
+  private readonly now: () => number;
+
+  constructor(private readonly deps: PlayOpsDeps) {
+    this.client = deps.client;
+    this.auth = deps.auth;
+    this.confirm = deps.confirm ?? new ConfirmationTokens();
+    this.now = deps.now ?? Date.now;
+    this.watcher = new PlayWatcher({
+      client: deps.client,
+      auth: deps.auth,
+      onUpdate: (u) => this.onUpdate(u),
+      onSnapshot: () => this.deps.emit?.(this.stateMessage()),
+      ...deps.watcher,
+    });
+  }
+
+  /** Play as configured by the environment; undefined when `PEW2_PLAY=off`. */
+  static async create(opts: {
+    dataDir: string;
+    env: NodeJS.ProcessEnv;
+    emit?: (message: unknown) => void;
+    notify?: (notice: PlayNotice) => void;
+    now?: () => number;
+  }): Promise<PlayOps | undefined> {
+    const config = playConfig(opts.env);
+    if (config.off) return undefined;
+    const client = new PlayClient({
+      serviceFile: config.serviceFile,
+      keyFile: join(opts.dataDir, "play-operator.json"),
+      startService: spawnPlayService(config.ezcoder, opts.env),
+    });
+    const auth = await AuthStore.open(join(opts.dataDir, "play-auth.json"));
+    return new PlayOps({
+      client,
+      auth,
+      ...(opts.emit ? { emit: opts.emit } : null),
+      ...(opts.notify ? { notify: opts.notify } : null),
+      ...(opts.now ? { now: opts.now } : null),
+    });
+  }
+
+  start(): void {
+    this.watcher.start();
+  }
+
+  async stop(): Promise<void> {
+    await this.watcher.stop();
+    await this.auth.flush();
+  }
+
+  // ---- reads -------------------------------------------------------------------
+
+  /** One objective, fresh from Play (falls back to the last snapshot when Play is down). */
+  async objective(objectiveId: string): Promise<PlayResult<PlayObjectiveRec>> {
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(objectiveId)) return fail("not_found");
+    const r = await this.client.call(
+      "GET",
+      `/play/v1/objectives/${encodeURIComponent(objectiveId)}`,
+    );
+    if (!r.ok) return r;
+    const o = readObjective(r.value);
+    if (!o) return fail("error");
+    this.watcher.putObjective(o);
+    return { ok: true, value: o };
+  }
+
+  async objectives(): Promise<PlayResult<PlayObjectiveRec[]>> {
+    const r = await this.client.call("GET", "/play/v1/objectives");
+    if (!r.ok) return r;
+    const list = itemsOf(r.value, "objectives").flatMap((raw) => {
+      const o = readObjective(raw);
+      return o ? [o] : [];
+    });
+    for (const o of list) this.watcher.putObjective(o);
+    return { ok: true, value: list };
+  }
+
+  async pendingApprovals(): Promise<PlayResult<PlayApprovalRec[]>> {
+    const r = await this.client.call("GET", "/play/v1/approvals?state=pending");
+    if (!r.ok) return r;
+    const list = itemsOf(r.value, "approvals").flatMap((raw) => {
+      const a = readApproval(raw);
+      return a && a.state === "pending" ? [a] : [];
+    });
+    for (const a of list) this.watcher.putApproval(a);
+    return { ok: true, value: list };
+  }
+
+  /** Pending approvals as last seen, synchronously (for `list_waiting` and check-ins). */
+  cachedApprovals(): PlayApprovalRec[] {
+    return this.watcher.pendingApprovals();
+  }
+
+  cachedObjectives(): PlayObjectiveRec[] {
+    return this.watcher.objectiveList();
+  }
+
+  async channels(): Promise<PlayResult<PlayChannelRec[]>> {
+    const r = await this.client.call("GET", "/play/v1/channels");
+    if (!r.ok) return r;
+    return {
+      ok: true,
+      value: itemsOf(r.value, "channels").flatMap((raw) => {
+        const c = readChannel(raw);
+        return c ? [c] : [];
+      }),
+    };
+  }
+
+  async artifact(artifactId: string) {
+    return this.client.artifact(artifactId);
+  }
+
+  // ---- minting -------------------------------------------------------------------
+
+  private async mint(
+    kind: GrantKind,
+    operator: Operator,
+    subject: Record<string, unknown>,
+  ): Promise<PlayResult<Grant>> {
+    const key = await this.client.grantKey();
+    if (!key.ok) return key;
+    const grant = mintGrant(key.value, { kind, operator, subject, now: this.now() });
+    this.auth.recordGrant({
+      grantId: grant.grantId,
+      kind,
+      subject,
+      via: operator.via,
+      operatorId: operator.id,
+      at: grant.issuedAt,
+      result: "pending",
+    });
+    return { ok: true, value: grant };
+  }
+
+  /** Send a grant; record what Play said. */
+  private async send(
+    path: string,
+    grant: Grant,
+    extra: Record<string, unknown> = {},
+  ): Promise<PlayResult<unknown>> {
+    const r = await this.client.withGrant(path, { ...extra, grant });
+    this.auth.grantResult(grant.grantId, r.ok ? "accepted" : r.reason);
+    return r;
+  }
+
+  /** A spoken yes for `subject`, or a fresh question carrying a new token. */
+  private spokenYes(op: VoiceOperator, subject: string, question: string): Needs | undefined {
+    if (op.userConfirmed === true && this.confirm.redeem(op.confirmToken, subject))
+      return undefined;
+    return {
+      ok: false,
+      reason: "needs_confirm",
+      confirmToken: this.confirm.issue(subject),
+      say: question,
+      ...(op.confirmToken ? { stale: true } : null),
+    };
+  }
+
+  private voice(op: VoiceOperator): Operator {
+    return { id: op.operatorId.slice(0, 120) || "voice", via: "voice" };
+  }
+
+  // ---- operator acts (voice) ---------------------------------------------------------
+
+  /**
+   * Ask Play to plan a proposal. A plan grant permits read-only captain turns
+   * only, so the user's request is enough; nothing runs until `authorize`.
+   */
+  async plan(proposal: Proposal, op: VoiceOperator): Promise<PlayResult<PlayObjectiveRec>> {
+    if (!proposal.executable) return fail("refused", "DAVE marks that as not executable.");
+    this.auth.sawProposal(proposal, new Date(this.now()).toISOString());
+    const grant = await this.mint("plan", this.voice(op), {
+      idempotencyKey: proposal.idempotencyKey,
+      proposalRevision: proposal.revision,
+    });
+    if (!grant.ok) return grant;
+    const r = await this.send("/play/v1/objectives", grant.value, { proposal: proposal.raw });
+    if (!r.ok) return r;
+    const o = readObjective(r.value);
+    if (!o) return fail("error");
+    this.auth.linkObjective(proposal.proposalId, proposal.revision, o.objectiveId);
+    this.watcher.putObjective(o);
+    return { ok: true, value: o };
+  }
+
+  /** Start exactly the plan the user heard. */
+  async authorize(objectiveId: string, op: VoiceOperator): Promise<ActResult<PlayObjectiveRec>> {
+    const o = await this.objective(objectiveId);
+    if (!o.ok) return o;
+    const ready = planReady(o.value);
+    if (!ready.ok) return ready;
+    const needs = this.spokenYes(
+      op,
+      execSubject(objectiveId, ready.value),
+      `Start ${o.value.title}?`,
+    );
+    if (needs) return needs;
+    return this.authorizeAs(o.value, ready.value, this.voice(op));
+  }
+
+  private async authorizeAs(
+    o: PlayObjectiveRec,
+    planHash: string,
+    operator: Operator,
+  ): Promise<PlayResult<PlayObjectiveRec>> {
+    const grant = await this.mint("execute", operator, {
+      objectiveId: o.objectiveId,
+      planHash,
+      proposalRevision: o.revision ?? "",
+      projects: planProjects(o),
+    });
+    if (!grant.ok) return grant;
+    return this.objectiveAfter(
+      await this.send(`/play/v1/objectives/${o.objectiveId}/authorize`, grant.value),
+      o.objectiveId,
+    );
+  }
+
+  /** Approve or deny a risky step or answer a question. Approving a risky step needs a yes. */
+  async answer(
+    approvalId: string,
+    decision: "approve" | "deny",
+    op: VoiceOperator,
+    answer?: string,
+  ): Promise<ActResult<PlayApprovalRec>> {
+    const a = await this.findPending(approvalId);
+    if (!a.ok) return a;
+    if (a.value.kind === "scope" && decision === "approve") return this.expandScope(approvalId, op);
+    if (decision === "approve" && a.value.kind !== "question") {
+      const needs = this.spokenYes(
+        op,
+        approveSubject(approvalId, a.value.actionHash),
+        `Approve: ${speakable(a.value.action.summary, 120)}?`,
+      );
+      if (needs) return needs;
+    }
+    return this.answerAs(a.value, decision, this.voice(op), answer);
+  }
+
+  private async answerAs(
+    a: PlayApprovalRec,
+    decision: "approve" | "deny",
+    operator: Operator,
+    answer?: string,
+  ): Promise<PlayResult<PlayApprovalRec>> {
+    const grant = await this.mint("decision", operator, {
+      approvalId: a.approvalId,
+      actionHash: a.actionHash,
+      sessionId: a.sessionId,
+      decision,
+    });
+    if (!grant.ok) return grant;
+    const r = await this.send(
+      `/play/v1/approvals/${a.approvalId}/answer`,
+      grant.value,
+      answer ? { answer: answer.slice(0, 500) } : {},
+    );
+    return this.approvalAfter(r, a, decision);
+  }
+
+  async expandScope(approvalId: string, op: VoiceOperator): Promise<ActResult<PlayApprovalRec>> {
+    const a = await this.findPending(approvalId);
+    if (!a.ok) return a;
+    if (a.value.kind !== "scope") return fail("refused", "That request isn't a scope change.");
+    const adds = (a.value.addProjects ?? []).map(base).join(", ") || "more projects";
+    const needs = this.spokenYes(
+      op,
+      scopeSubject(approvalId, a.value.actionHash),
+      `Let the work also touch ${adds}?`,
+    );
+    if (needs) return needs;
+    return this.scopeAs(a.value, this.voice(op));
+  }
+
+  private async scopeAs(
+    a: PlayApprovalRec,
+    operator: Operator,
+  ): Promise<PlayResult<PlayApprovalRec>> {
+    let planHash = a.planHash;
+    if (!planHash && a.objectiveId) {
+      const o = await this.objective(a.objectiveId);
+      if (!o.ok) return o;
+      planHash = o.value.planHash;
+    }
+    if (!a.objectiveId || !planHash) return fail("stale");
+    const grant = await this.mint("scope", operator, {
+      objectiveId: a.objectiveId,
+      approvalId: a.approvalId,
+      addProjects: a.addProjects ?? [],
+      planHash,
+    });
+    if (!grant.ok) return grant;
+    return this.approvalAfter(
+      await this.send(`/play/v1/approvals/${a.approvalId}/answer`, grant.value),
+      a,
+      "approve",
+    );
+  }
+
+  async control(
+    objectiveId: string,
+    action: ControlAction,
+    op: VoiceOperator,
+    jobId?: string,
+  ): Promise<ActResult<PlayObjectiveRec>> {
+    const o = await this.objective(objectiveId);
+    if (!o.ok) return o;
+    if (action === "retry_job" && !o.value.jobs.some((j) => j.jobId === jobId))
+      return fail("not_found", "That job isn't part of this work.");
+    if (CONTROL_NEEDS_YES.has(action)) {
+      const words =
+        action === "cancel" ? "Cancel" : action === "resume" ? "Resume" : "Retry a job in";
+      const needs = this.spokenYes(
+        op,
+        controlSubject(objectiveId, action, jobId),
+        `${words} ${o.value.title}?`,
+      );
+      if (needs) return needs;
+    }
+    return this.controlAs(objectiveId, action, this.voice(op), jobId);
+  }
+
+  private async controlAs(
+    objectiveId: string,
+    action: ControlAction,
+    operator: Operator,
+    jobId?: string,
+  ): Promise<PlayResult<PlayObjectiveRec>> {
+    const grant = await this.mint("control", operator, {
+      objectiveId,
+      action,
+      ...(jobId ? { jobId } : null),
+    });
+    if (!grant.ok) return grant;
+    return this.objectiveAfter(
+      await this.send(`/play/v1/objectives/${objectiveId}/control`, grant.value),
+      objectiveId,
+    );
+  }
+
+  /** Accept the delivery evidence. Closing a DAVE promise stays a separate step in DAVE. */
+  async verify(objectiveId: string, op: VoiceOperator): Promise<ActResult<PlayObjectiveRec>> {
+    const o = await this.objective(objectiveId);
+    if (!o.ok) return o;
+    const hash = evidenceReady(o.value);
+    if (!hash.ok) return hash;
+    const needs = this.spokenYes(
+      op,
+      verifySubject(objectiveId, hash.value),
+      `Mark ${o.value.title} as verified?`,
+    );
+    if (needs) return needs;
+    return this.verifyAs(objectiveId, hash.value, this.voice(op));
+  }
+
+  private async verifyAs(
+    objectiveId: string,
+    evidenceHash: string,
+    operator: Operator,
+  ): Promise<PlayResult<PlayObjectiveRec>> {
+    const grant = await this.mint("verify", operator, { objectiveId, evidenceHash });
+    if (!grant.ok) return grant;
+    return this.objectiveAfter(
+      await this.send(`/play/v1/objectives/${objectiveId}/verify`, grant.value),
+      objectiveId,
+    );
+  }
+
+  /** Talk to a Play captain, as the desktop can. */
+  async message(channelId: string, text: string, op: VoiceOperator): Promise<ActResult<true>> {
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(channelId)) return fail("not_found");
+    const body = text.slice(0, 4000);
+    const needs = this.spokenYes(op, messageSubject(channelId, body), "Send that to the captain?");
+    if (needs) return needs;
+    const grant = await this.mint("control", this.voice(op), {
+      channelId,
+      action: "message",
+      textHash: sha256Hex(body),
+    });
+    if (!grant.ok) return grant;
+    const r = await this.send(`/play/v1/channels/${channelId}/message`, grant.value, {
+      text: body,
+    });
+    return r.ok ? { ok: true, value: true } : r;
+  }
+
+  // ---- phone taps --------------------------------------------------------------------
+
+  /**
+   * A tap from the paired phone. `deviceId` is what the connection proved in
+   * its `hello`, never a field of the frame. The nonce is single-use across
+   * restarts, and the hash the card showed must match Play's live record.
+   */
+  async tap(
+    message: wire.PlayAnswer,
+    deviceId: string | undefined,
+  ): Promise<wire.PlayAnswerResult> {
+    const reply = (
+      r: { ok: true } | PlayFailure | { ok: false; reason: string; say: string },
+    ): wire.PlayAnswerResult => ({
+      t: "play.answer",
+      requestId: message.requestId,
+      ok: r.ok,
+      ...(r.ok ? null : { reason: r.reason, error: r.say.slice(0, 300) }),
+    });
+    if (!deviceId) return reply({ ok: false, reason: "unpaired", say: "This phone isn't paired." });
+    if (!this.auth.useTapNonce(`${deviceId}:${message.nonce}`)) return reply(fail("replayed"));
+    const operator: Operator = { id: deviceId, via: "phone" };
+    switch (message.action) {
+      case "approve":
+      case "deny": {
+        if (!message.approvalId || !message.actionHash) return reply(fail("mismatch"));
+        const a = await this.findPending(message.approvalId);
+        if (!a.ok) return reply(a);
+        if (a.value.actionHash !== message.actionHash) return reply(fail("stale"));
+        if (message.action === "approve" && a.value.kind === "scope")
+          return reply(await this.scopeAs(a.value, operator));
+        if (
+          message.action === "approve" &&
+          a.value.kind === "risky" &&
+          message.confirmed !== true
+        ) {
+          return reply({
+            ok: false,
+            reason: "needs_confirm",
+            say: "Tap approve again to confirm.",
+          });
+        }
+        return reply(await this.answerAs(a.value, message.action, operator, message.answer));
+      }
+      case "authorize": {
+        if (!message.objectiveId || !message.planHash) return reply(fail("mismatch"));
+        const o = await this.objective(message.objectiveId);
+        if (!o.ok) return reply(o);
+        const ready = planReady(o.value);
+        if (!ready.ok) return reply(ready);
+        if (ready.value !== message.planHash) return reply(fail("stale"));
+        return reply(await this.authorizeAs(o.value, ready.value, operator));
+      }
+      case "verify": {
+        if (!message.objectiveId || !message.evidenceHash) return reply(fail("mismatch"));
+        const o = await this.objective(message.objectiveId);
+        if (!o.ok) return reply(o);
+        const hash = evidenceReady(o.value);
+        if (!hash.ok) return reply(hash);
+        if (hash.value !== message.evidenceHash) return reply(fail("stale"));
+        return reply(await this.verifyAs(message.objectiveId, hash.value, operator));
+      }
+      case "cancel":
+      case "pause":
+      case "resume":
+      case "retry": {
+        if (!message.objectiveId) return reply(fail("mismatch"));
+        if (message.action === "cancel" && message.confirmed !== true) {
+          return reply({ ok: false, reason: "needs_confirm", say: "Tap cancel again to confirm." });
+        }
+        const action: ControlAction = message.action === "retry" ? "retry_job" : message.action;
+        if (action === "retry_job" && !message.jobId) return reply(fail("mismatch"));
+        return reply(await this.controlAs(message.objectiveId, action, operator, message.jobId));
+      }
+    }
+  }
+
+  // ---- helpers -----------------------------------------------------------------------
+
+  private async findPending(approvalId: string): Promise<PlayResult<PlayApprovalRec>> {
+    const list = await this.pendingApprovals();
+    if (!list.ok) return list;
+    const a = list.value.find((x) => x.approvalId === approvalId);
+    return a ? { ok: true, value: a } : fail("not_pending");
+  }
+
+  private async objectiveAfter(
+    r: PlayResult<unknown>,
+    objectiveId: string,
+  ): Promise<PlayResult<PlayObjectiveRec>> {
+    if (!r.ok) return r;
+    const o =
+      readObjective(r.value) ??
+      (await this.objective(objectiveId).then((x) => (x.ok ? x.value : undefined)));
+    if (!o) return fail("error");
+    this.watcher.putObjective(o);
+    this.deps.emit?.(this.stateMessage());
+    return { ok: true, value: o };
+  }
+
+  private approvalAfter(
+    r: PlayResult<unknown>,
+    a: PlayApprovalRec,
+    decision: "approve" | "deny",
+  ): PlayResult<PlayApprovalRec> {
+    if (!r.ok) {
+      if (r.reason === "not_pending" || r.reason === "expired")
+        this.watcher.putApproval({ ...a, state: r.reason });
+      return r;
+    }
+    const after = readApproval(r.value) ?? {
+      ...a,
+      state: decision === "approve" ? "approved" : "denied",
+    };
+    this.watcher.putApproval(after);
+    this.deps.emit?.(this.stateMessage());
+    return { ok: true, value: after };
+  }
+
+  // ---- phone views and news ---------------------------------------------------------
+
+  stateMessage(show?: { objectiveId: string; artifactIds: string[] }): wire.PlayStateMessage {
+    const objectives = this.watcher.objectiveList().slice(0, 50).map(objectiveView);
+    return {
+      t: "play.state",
+      available: this.watcher.connected,
+      ...(this.watcher.connected
+        ? null
+        : { reason: "EZ Coder Play isn't reachable on the computer." }),
+      objectives,
+      approvals: this.watcher.pendingApprovals().slice(0, 50).map(approvalView),
+      seq: this.auth.cursor,
+      ...(show ? { show } : null),
+    };
+  }
+
+  /** A fresh snapshot for a phone that asked. */
+  async state(): Promise<wire.PlayStateMessage> {
+    this.watcher.connected = await this.watcher.reconcile();
+    return this.stateMessage();
+  }
+
+  private onUpdate(u: PlayUpdate): void {
+    this.deps.emit?.({
+      t: "play.event",
+      event: {
+        seq: u.event.seq,
+        at: u.event.at.slice(0, 40),
+        type: u.event.type,
+        ...(u.event.objectiveId ? { objectiveId: u.event.objectiveId } : null),
+        ...(u.event.jobId ? { jobId: u.event.jobId } : null),
+        ...(u.event.approvalId ? { approvalId: u.event.approvalId } : null),
+        summary: clean(u.event.summary, 400),
+      },
+      ...(u.objective ? { objective: objectiveView(u.objective) } : null),
+      ...(u.approval ? { approval: approvalView(u.approval) } : null),
+    } satisfies wire.PlayEventMessage);
+    if (!u.notify) return;
+    const notice = noticeFor(u);
+    if (notice) this.deps.notify?.(notice);
+  }
+}
+
+// ---- pure helpers ---------------------------------------------------------------
+
+function planReady(o: PlayObjectiveRec): PlayResult<string> {
+  if (o.state === "planning")
+    return fail("refused", "EZ Coder is still planning that; ask again in a moment.");
+  if (o.state !== "awaiting_approval" || !o.planHash) {
+    return fail(
+      "not_pending",
+      o.state === "awaiting_approval"
+        ? "That plan isn't ready."
+        : `That work is already ${stageOf(o)}.`,
+    );
+  }
+  return { ok: true, value: o.planHash };
+}
+
+function evidenceReady(o: PlayObjectiveRec): PlayResult<string> {
+  if (o.state === "verified") return fail("not_pending", "That's already verified.");
+  if (o.state !== "completed" || !o.evidenceHash)
+    return fail("refused", `Only finished work can be verified; it's ${stageOf(o)}.`);
+  return { ok: true, value: o.evidenceHash };
+}
+
+/** The repositories the plan touches: what an execute grant authorizes. */
+export function planProjects(o: PlayObjectiveRec): string[] {
+  const fromJobs = o.jobs.map((j) => j.project).filter(Boolean);
+  return [...new Set(fromJobs.length ? fromJobs : o.projects)].sort();
+}
+
+export function objectiveView(o: PlayObjectiveRec): wire.PlayObjective {
+  const keyOf = new Map(o.jobs.map((j) => [j.key ?? j.jobId, j.jobId]));
+  return {
+    objectiveId: o.objectiveId,
+    title: clean(o.title, 300),
+    state: o.state.slice(0, 40),
+    stage: stageOf(o).slice(0, 60),
+    ...(o.paused ? { paused: true } : null),
+    ...(o.outcome ? { outcome: clean(o.outcome, 1000) } : null),
+    projects: o.projects.slice(0, 20).map((p) => clean(base(p), 200)),
+    jobs: o.jobs.slice(0, 24).map((j) => {
+      const counts = evidenceCounts(j);
+      return {
+        jobId: j.jobId,
+        ...(j.key ? { key: j.key.slice(0, 80) } : null),
+        title: clean(j.title, 200),
+        project: clean(base(j.project), 200),
+        state: j.state.slice(0, 40),
+        dependsOn: j.dependsOn.slice(0, 24).map((d) => keyOf.get(d) ?? d),
+        ...(j.evidence
+          ? {
+              evidence: {
+                ...counts,
+                ...(counts.branch ? { branch: counts.branch.slice(0, 200) } : null),
+                risks: counts.risks.map((r) => clean(r, 300)),
+                blockers: counts.blockers.map((b) => clean(b, 300)),
+              },
+            }
+          : null),
+      };
+    }),
+    ...(o.state === "awaiting_approval" && o.planHash ? { planHash: o.planHash } : null),
+    ...(o.evidenceHash ? { evidenceHash: o.evidenceHash } : null),
+    risks: o.risks.map((r) => clean(r, 300)),
+    humanOnly: o.humanOnly.map((h) => clean(h, 300)),
+    artifacts: o.artifacts.slice(0, 50).map((a) => ({
+      artifactId: a.artifactId,
+      kind: a.kind.slice(0, 40),
+      name: clean(a.name, 200),
+      ...(a.mimeType ? { mimeType: a.mimeType.slice(0, 100) } : null),
+      ...(a.jobId ? { jobId: a.jobId } : null),
+    })),
+    ...(o.updatedAt ? { updatedAt: o.updatedAt.slice(0, 40) } : null),
+  };
+}
+
+export function approvalView(a: PlayApprovalRec): wire.PlayApproval {
+  return {
+    approvalId: a.approvalId,
+    kind: a.kind.slice(0, 20),
+    ...(a.objectiveId ? { objectiveId: a.objectiveId } : null),
+    ...(a.jobId ? { jobId: a.jobId } : null),
+    project: clean(base(a.project), 200),
+    summary: clean(a.action.summary, 400),
+    ...(a.action.detail ? { detail: clean(a.action.detail, 2000) } : null),
+    why: clean(a.why, 600),
+    consequence: clean(a.consequence, 600),
+    blocksDelivery: a.blocksDelivery,
+    actionHash: a.actionHash,
+    ...(a.options?.length ? { options: a.options.map((o) => clean(o, 200)) } : null),
+    ...(a.addProjects?.length
+      ? { addProjects: a.addProjects.map((p) => clean(base(p), 200)) }
+      : null),
+    state: a.state.slice(0, 20),
+    ...(a.createdAt ? { createdAt: a.createdAt.slice(0, 40) } : null),
+    ...(a.expiresAt ? { expiresAt: a.expiresAt.slice(0, 40) } : null),
+  };
+}
+
+/** What, of one Play event, is worth a push and a word on a live call. Routine progress is not. */
+export function noticeFor(u: PlayUpdate): PlayNotice | undefined {
+  const { event, objective, approval } = u;
+  const title = speakable(objective?.title ?? event.summary, 80);
+  const ids = {
+    ...(event.objectiveId ? { objectiveId: event.objectiveId } : null),
+    ...(event.approvalId ? { approvalId: event.approvalId } : null),
+  };
+  if (event.type === "approval.requested") {
+    const kind =
+      approval?.kind ?? (typeof event.data.kind === "string" ? event.data.kind : "risky");
+    const project = approval ? base(approval.project) : "";
+    const what = speakable(approval?.action.summary ?? event.summary, 120);
+    if (kind === "scope") {
+      return {
+        kind: "scope",
+        title: `${title} needs more scope`,
+        body: `EZ Coder asks to widen the work: ${what}`,
+        ...ids,
+      };
+    }
+    return {
+      kind: "approval",
+      title: `${project || title} needs your approval`,
+      body: `${what}${approval?.blocksDelivery ? " (blocks delivery)" : ""}`,
+      ...ids,
+    };
+  }
+  if (event.type === "job.state") {
+    const job = objective?.jobs.find((j) => j.jobId === event.jobId);
+    const state = typeof event.data.state === "string" ? event.data.state : job?.state;
+    if (!state || !FAILING_JOB.has(state)) return undefined;
+    const kind = state as "blocked" | "failed" | "interrupted";
+    return {
+      kind,
+      title: `${title}: a job ${state}`,
+      body: `${speakable(job?.title ?? event.summary, 100)} in ${job ? base(job.project) : "a project"} is ${state}.`,
+      ...ids,
+    };
+  }
+  if (event.type === "objective.state") {
+    const state = typeof event.data.state === "string" ? event.data.state : objective?.state;
+    if (state === "completed") {
+      return {
+        kind: "completed",
+        title: `${title} is done`,
+        body: "EZ Coder says it's finished. It waits for your verification.",
+        ...ids,
+      };
+    }
+    if (state === "interrupted" || state === "failed") {
+      return {
+        kind: state,
+        title: `${title} ${state}`,
+        body: `The work ${state}; nothing restarts without you.`,
+        ...ids,
+      };
+    }
+  }
+  return undefined;
+}

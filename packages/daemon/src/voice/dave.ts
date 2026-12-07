@@ -22,18 +22,18 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Orchestrator } from "./dispatcher.js";
-import { repoOf, resolveProject } from "./registry.js";
-import { redactSecrets, speakable, type ConfirmationTokens } from "./safety.js";
-import { TERMINAL, type VoiceStore } from "./store.js";
-import { didYouMean, taskView, type ToolResult } from "./taskTools.js";
+import { resolveProject } from "./registry.js";
+import { speakable, type ConfirmationTokens } from "./safety.js";
+import type { VoiceStore } from "./store.js";
+import { didYouMean, type ToolResult } from "./taskTools.js";
 import type { VoiceProject } from "./types.js";
+import { readProposal, type Proposal } from "../play/types.js";
+import { stageOf, type PlayOps } from "../play/service.js";
 
 export const DAVE_DEFAULT_URL = "http://127.0.0.1:4317";
 const TIMEOUT_MS = 5_000;
 const MAX_BODY_BYTES = 1_000_000;
-const MAX_BRIEF_CHARS = 6_000;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
-const EZCODER = "ezcoder";
 
 // ---- config ----------------------------------------------------------------
 
@@ -776,7 +776,7 @@ export const BACKLOG_TOOLS = [
     type: "function",
     name: "delegate_backlog_item",
     description:
-      "Hand one coding item from the backlog (an objective from check_backlog) to EZ Coder. Always needs a yes: call once to get a confirmToken and question, ask it, and call again with confirmToken and userConfirmed true only after the user says yes.",
+      "Hand one coding item from the backlog (an objective from check_backlog) to EZ Coder Play to PLAN it. Only when the user asks. Nothing runs yet: then read the plan with plan_backlog_item and start it with start_planned_work only after an explicit yes. Tentative ideas and steps DAVE marks as the user's own are refused.",
     parameters: {
       type: "object",
       properties: {
@@ -876,6 +876,8 @@ export interface BacklogToolContext {
   orchestrator: Orchestrator;
   confirm: ConfirmationTokens;
   now: () => number;
+  /** EZ Coder Play: where backlog work runs. Absent: delegation is refused, never rerouted. */
+  play?: PlayOps;
 }
 
 const good = (output: unknown): ToolResult => ({ ok: true, output });
@@ -901,6 +903,8 @@ function daveProjects(focus: Focus): VoiceProject[] {
 /** Pinned by DAVE's routes: only these ids are ever put in a path. */
 const PROJECT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const OBJECTIVE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** DAVE objective ids, as proposals carry them. */
+const PROPOSAL_ID = /^[a-f0-9]{16}$/;
 const ACTION_ID = /^[a-f0-9]{16}$/;
 const BATCH_ID = /^tb-[0-9a-f]{24}$/;
 const TRIAGE_KEY = /^(?:m:[A-Za-z0-9_-]{8,128}|p:[A-Za-z0-9_-]{8,128})$/;
@@ -993,27 +997,64 @@ async function check(args: Record<string, unknown>, ctx: BacklogToolContext): Pr
   }
 }
 
-/** The objective by id: DAVE's ranked queue first, then each project's other actions. */
-async function findObjective(
-  ctx: BacklogToolContext,
-  focus: Focus,
-  id: string,
-): Promise<Objective | undefined> {
-  const queued = queueOf(focus).find((o) => o.id === id);
-  if (queued) return queued;
-  for (const p of focus.projects.slice(0, 20)) {
-    if (!PROJECT_ID.test(p.projectId)) continue;
-    const intel = await ctx.client.get(
-      `/api/intel/projects/${encodeURIComponent(p.projectId)}`,
-      ProjectIntelSchema,
-    );
-    if (!intel.ok) continue;
-    const found = [intel.value.objective, ...intel.value.otherActions].find((o) => o?.id === id);
-    if (found) return found;
-  }
-  return undefined;
+/** DAVE's executable proposal for one objective (contract §1), read strictly. */
+export async function fetchProposal(
+  client: DaveClient,
+  objectiveId: string,
+): Promise<{ ok: true; value: Proposal } | { ok: false; say: string; notFound?: true }> {
+  if (!PROPOSAL_ID.test(objectiveId))
+    return { ok: false, say: "That is not one of DAVE's objectives.", notFound: true };
+  const got = await client.get(
+    `/api/intel/proposals/${encodeURIComponent(objectiveId)}`,
+    z.unknown(),
+  );
+  if (!got.ok)
+    return got.notFound ? { ok: false, say: got.say, notFound: true } : { ok: false, say: got.say };
+  const proposal = readProposal(got.value);
+  if (!proposal || proposal.proposalId !== objectiveId)
+    return { ok: false, say: "DAVE sent a proposal Pew can't read." };
+  return { ok: true, value: proposal };
 }
 
+/** A proposal's targets as projects on this computer, matched by absolute path only. */
+export interface TargetProject {
+  path: string;
+  name: string;
+  role: string;
+  projectId?: string;
+  notKnownHere?: true;
+}
+
+export function targetProjects(
+  proposal: Proposal,
+  projects: readonly VoiceProject[],
+): TargetProject[] {
+  const norm = (p: string) => p.replace(/[\\/]+$/, "") || p;
+  return proposal.targets.map((t) => {
+    const known = projects.find((p) => norm(p.path) === norm(t.path));
+    return {
+      path: t.path,
+      name: known?.name ?? t.name,
+      role: t.role,
+      ...(known ? { projectId: known.projectId } : { notKnownHere: true as const }),
+    };
+  });
+}
+
+const NOT_EXECUTABLE_SAY: Record<string, string> = {
+  tentative: "DAVE marks that as a tentative idea, not a commitment; nothing will run for it.",
+  human_only: "That's a step for you; EZ Coder won't do it.",
+  blocked: "DAVE says that's blocked right now.",
+  closed: "DAVE says that's already closed.",
+  no_target: "DAVE doesn't know which project that belongs to.",
+};
+
+/**
+ * Hand a backlog objective to EZ Coder Play for PLANNING. Planning is
+ * read-only captain work, so the user's request is enough; nothing executes
+ * until the user hears the plan and says yes to start_planned_work. There is
+ * no fallback to launching an agent directly: backlog work only runs in Play.
+ */
 async function delegate(
   args: Record<string, unknown>,
   ctx: BacklogToolContext,
@@ -1022,88 +1063,57 @@ async function delegate(
   if (!objectiveId) return fail("objectiveId is required.");
   if (!OBJECTIVE_ID.test(objectiveId))
     return fail("That is not one of DAVE's objectives. Check with DAVE again.");
-  const focus = await ctx.client.get("/api/intel/focus", FocusSchema);
-  if (!focus.ok) return unavailable(focus.say);
-  const objective = await findObjective(ctx, focus.value, objectiveId);
-  if (!objective)
-    return good({
-      delegated: false,
-      stale: true,
-      say: "DAVE's priorities changed; check with DAVE again.",
-    });
-  const spoken = clean(objective.objective);
-  if (objective.humanOnly)
-    return good({ delegated: false, humanStep: true, say: `That's a step for you: ${spoken}` });
-
-  if (!ctx.usableProviders().includes(EZCODER))
-    return fail("EZ Coder isn't available on the computer.");
-
-  const brief = await ctx.client.get(
-    `/api/intel/objectives/${encodeURIComponent(objective.id)}/brief`,
-    BriefSchema,
-  );
-  if (!brief.ok) {
-    if (brief.notFound)
+  if (!ctx.play) return fail("EZ Coder Play isn't available on the computer.");
+  const got = await fetchProposal(ctx.client, objectiveId);
+  if (!got.ok) {
+    if (got.notFound)
       return good({
         delegated: false,
-        humanStep: true,
-        say: `DAVE has no coding brief for that; it's a step for you: ${spoken}`,
+        stale: true,
+        say: "DAVE has no current proposal for that; check the backlog again.",
       });
-    return unavailable(brief.say);
+    return unavailable(got.say);
   }
-
-  const query = arg(args, "project", 100) ?? objective.projectName;
-  const r = resolveProject(query, await ctx.projects());
-  if (!r.best) {
+  const proposal = got.value;
+  const spoken = clean(proposal.title);
+  if (!proposal.executable) {
+    const reason = proposal.nonExecutableReason ?? "tentative";
+    return good({
+      delegated: false,
+      notExecutable: reason,
+      ...(reason === "human_only" ? { humanStep: true } : null),
+      say: `${NOT_EXECUTABLE_SAY[reason] ?? "DAVE marks that as not ready to run."} (${spoken})`,
+    });
+  }
+  const projects = targetProjects(proposal, await ctx.projects());
+  if (projects.length === 0)
     return good({
       delegated: false,
       needsClarification: true,
-      reason: r.candidates.length
-        ? "Several projects on the computer match."
-        : `No project on the computer matches DAVE's ${clean(objective.projectName, 60)}.`,
-      ...(r.candidates.length
-        ? { question: didYouMean(r.candidates.map((c) => c.project.name)) }
-        : null),
-      candidates: r.candidates.map((c) => ({
-        projectId: c.project.projectId,
-        name: c.project.name,
-      })),
+      reason: "DAVE names no project for that.",
     });
-  }
-  const project = r.best;
-  const extra = arg(args, "extra", 1000);
-  const prompt = `${redactSecrets(brief.value.brief).slice(0, MAX_BRIEF_CHARS)}${extra ? `\n\nUser's note: ${extra}` : ""}`;
-
-  // Before the token: a retry after the task already started finds it here.
-  const duplicate = ctx.store
-    .tasks()
-    .find(
-      (t) => t.projectId === project.projectId && !TERMINAL.has(t.state) && t.prompt === prompt,
-    );
-  if (duplicate)
-    return good({ delegated: false, duplicate: true, task: taskView(ctx.store, duplicate) });
-
-  const subject = `dave:${objective.id}:${project.projectId}`;
-  const confirmed =
-    args.userConfirmed === true && ctx.confirm.redeem(arg(args, "confirmToken", 40), subject);
-  if (!confirmed) {
-    return good({
-      needsConfirmation: true,
-      confirmToken: ctx.confirm.issue(subject),
-      question: `Send EZ Coder to ${project.name}: ${spoken}?`,
-    });
-  }
-  const repo = repoOf(project);
-  const task = ctx.orchestrator.enqueue({
-    projectId: project.projectId,
-    projectName: project.name,
-    ...(repo ? { repo } : null),
-    cwd: project.path,
-    providerId: EZCODER,
-    title: clean(objective.objective, 60),
-    prompt,
+  const planned = await ctx.play.plan(proposal, { operatorId: "voice" });
+  if (!planned.ok) return good({ delegated: false, reason: planned.reason, say: planned.say });
+  const o = planned.value;
+  return good({
+    delegated: true,
+    planned: true,
+    objectiveId: o.objectiveId,
+    title: speakable(o.title, 120),
+    stage: stageOf(o),
+    projects: projects.map((p) => ({
+      name: clean(p.name, 80),
+      role: p.role,
+      ...(p.notKnownHere ? { notKnownHere: true } : null),
+    })),
+    ...(proposal.humanOnly.length
+      ? { humanOnly: proposal.humanOnly.map((h) => clean(h, 120)) }
+      : null),
+    say:
+      o.state === "awaiting_approval"
+        ? `EZ Coder has a plan for ${spoken}. Read it with plan_backlog_item before starting.`
+        : `EZ Coder is planning ${spoken}. Nothing runs until you hear the plan and say start.`,
   });
-  return good({ delegated: true, task: taskView(ctx.store, task) });
 }
 
 /** Ask first; true only for a redeemed token on a spoken yes. */

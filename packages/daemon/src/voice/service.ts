@@ -29,7 +29,13 @@ import {
   type StoredScreenshot,
   type StoredTask,
 } from "./store.js";
-import { callTools, isTaskTool, projectForPath, TASK_INSTRUCTIONS, ToolExecutor } from "./taskTools.js";
+import {
+  callTools,
+  isTaskTool,
+  projectForPath,
+  TASK_INSTRUCTIONS,
+  ToolExecutor,
+} from "./taskTools.js";
 import type {
   RunningSession,
   VoiceAttachment,
@@ -46,6 +52,8 @@ import {
 } from "../worktree.js";
 import type { CreatedWorktree, Result } from "../worktree-create.js";
 import { placeSpoken } from "./place.js";
+import type { PlayOps, PlayNotice } from "../play/service.js";
+import type { wire } from "@pew2/protocol";
 import { liveUpdateNote } from "./liveUpdates.js";
 import {
   checkScreenshot,
@@ -96,6 +104,11 @@ export interface VoiceServiceDeps {
   dave?: import("./dave.js").DaveClient;
   /** Where EZ Coder keeps goal runs; defaults to `goalRunsBase(env, homedir())`. */
   goalRunsBase?: string;
+  /**
+   * EZ Coder Play: where backlog/objective work runs, and the grants that
+   * authorize it. Absent (`PEW2_PLAY=off`, tests): backlog delegation is refused.
+   */
+  play?: PlayOps;
   now?: () => number;
   /** Background tick interval; 0 disables it (tests). */
   tickMs?: number;
@@ -167,6 +180,7 @@ export class VoiceService {
       peekSession: deps.peekSession,
       lastUsedProvider: deps.lastUsedProvider,
       dave: deps.dave,
+      ...(deps.play ? { play: deps.play } : null),
       goalRunsBase: this.goalBase,
       now: this.now,
       approvalPolicy: {
@@ -190,7 +204,8 @@ export class VoiceService {
       },
     });
     // Hands-free auto-approval only runs while someone is on a call.
-    this.orchestrator.autoApprove = () => this.approvalPolicy.autoApproveSafe && this.liveCalls().length > 0;
+    this.orchestrator.autoApprove = () =>
+      this.approvalPolicy.autoApproveSafe && this.liveCalls().length > 0;
     store.subscribe((event, task) => this.onEvent(event, task));
   }
 
@@ -212,6 +227,91 @@ export class VoiceService {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     this.stopping.abort();
+    void this.deps.play?.stop();
+  }
+
+  // ---- EZ Coder Play ---------------------------------------------------------
+
+  get play(): PlayOps | undefined {
+    return this.deps.play;
+  }
+
+  /** A `play.state` snapshot for a phone that asked. Fresh from Play when it answers. */
+  async playState(): Promise<wire.PlayStateMessage> {
+    const play = this.deps.play;
+    if (!play)
+      return {
+        t: "play.state",
+        available: false,
+        reason: "EZ Coder Play is turned off on this computer.",
+        objectives: [],
+        approvals: [],
+        seq: 0,
+      };
+    return play.state();
+  }
+
+  /** The cached snapshot, no network: what a phone is told on `hello`. Undefined when Play is off. */
+  playHello(): wire.PlayStateMessage | undefined {
+    return this.deps.play?.stateMessage();
+  }
+
+  /** A tap on the paired phone. `deviceId` is the connection's proven device, never the frame's. */
+  async playTap(
+    message: wire.PlayAnswer,
+    deviceId: string | undefined,
+  ): Promise<wire.PlayAnswerResult> {
+    const play = this.deps.play;
+    if (!play)
+      return {
+        t: "play.answer",
+        requestId: message.requestId,
+        ok: false,
+        reason: "unavailable",
+        error: "EZ Coder Play is turned off on this computer.",
+      };
+    return play.tap(message, deviceId);
+  }
+
+  /** One evidence file's bytes for the phone that asked; never broadcast, never logged. */
+  async playArtifact(message: wire.PlayArtifactRequest): Promise<wire.PlayArtifactData> {
+    const base = {
+      t: "play.artifact" as const,
+      requestId: message.requestId,
+      artifactId: message.artifactId,
+    };
+    const play = this.deps.play;
+    if (!play)
+      return { ...base, ok: false, error: "EZ Coder Play is turned off on this computer." };
+    const r = await play.artifact(message.artifactId);
+    if (!r.ok) return { ...base, ok: false, error: r.say.slice(0, 300) };
+    const name = play
+      .cachedObjectives()
+      .flatMap((o) => o.artifacts)
+      .find((a) => a.artifactId === message.artifactId)?.name;
+    return {
+      ...base,
+      ok: true,
+      mimeType: r.value.mimeType.slice(0, 100),
+      ...(name ? { name: name.slice(0, 200) } : null),
+      data: Buffer.from(r.value.bytes).toString("base64"),
+    };
+  }
+
+  /** Play news to every call in progress, spoken at the next pause. */
+  notePlay(notice: PlayNotice): void {
+    if (!this.deps.note) return;
+    for (const callId of this.liveCalls()) {
+      try {
+        this.deps.note(callId, {
+          text: `[Update] EZ Coder: ${speakable(`${notice.title}. ${notice.body}`, 240)}${notice.kind === "approval" || notice.kind === "scope" ? " Call list_waiting and ask about it." : ""}`,
+          speak: true,
+          about: "EZ Coder",
+        });
+      } catch {
+        // Best effort, like a task note.
+      }
+    }
   }
 
   tick() {
@@ -350,7 +450,11 @@ export class VoiceService {
     }
   }
 
-  async snapshot(request?: { source?: string; focusEventId?: number; focusTaskId?: string }): Promise<VoiceSnapshot> {
+  async snapshot(request?: {
+    source?: string;
+    focusEventId?: number;
+    focusTaskId?: string;
+  }): Promise<VoiceSnapshot> {
     const focusEvent =
       request?.focusEventId !== undefined
         ? this.store
@@ -393,9 +497,14 @@ export class VoiceService {
     const live = this.deps.runningSessions?.() ?? [];
     const desk = deskContext(live, projects);
     const focus = request.sessionId
-      ? this.store.tasks().find((t) => t.sessionId === request.sessionId && t.dismissedAt === undefined)
+      ? this.store
+          .tasks()
+          .find((t) => t.sessionId === request.sessionId && t.dismissedAt === undefined)
       : undefined;
-    const snapshot = await this.snapshot({ source: "call", ...(focus ? { focusTaskId: focus.taskId } : null) });
+    const snapshot = await this.snapshot({
+      source: "call",
+      ...(focus ? { focusTaskId: focus.taskId } : null),
+    });
     const digest = await dave.catch(() => undefined);
     const { checkin, covered } = this.checkin(snapshot.eventId, live, digest);
     const memory = focusContext(this.store.focusRefs(), this.store.tasks(), this.now());
@@ -482,9 +591,16 @@ export class VoiceService {
     arguments: string;
   }): Promise<{ output: string }> {
     const args = parseArguments(message.arguments);
-    if (!args) return { output: JSON.stringify({ ok: false, error: "The arguments were not valid JSON." }) };
-    const result = await this.tools.handle({ callId: message.toolCallId, name: message.name, args });
-    const body = result.ok ? result.output : { ok: false, error: result.error ?? "The tool failed." };
+    if (!args)
+      return { output: JSON.stringify({ ok: false, error: "The arguments were not valid JSON." }) };
+    const result = await this.tools.handle({
+      callId: message.toolCallId,
+      name: message.name,
+      args,
+    });
+    const body = result.ok
+      ? result.output
+      : { ok: false, error: result.error ?? "The tool failed." };
     let output: string;
     try {
       output = JSON.stringify(body ?? null) ?? "null";
@@ -499,7 +615,12 @@ export class VoiceService {
    * tool a call uses, so the checks, the journal and the task's history are
    * identical whichever did it. Answered to the sender.
    */
-  async send(message: { requestId: string; attachmentId: string; taskId: string; instruction?: string }) {
+  async send(message: {
+    requestId: string;
+    attachmentId: string;
+    taskId: string;
+    instruction?: string;
+  }) {
     const result = await this.tools.handle({
       callId: `send:${message.requestId}`,
       name: "attach_screenshot",

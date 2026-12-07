@@ -148,7 +148,12 @@ export async function handleMessage(raw: string, ctx: HandlerContext): Promise<v
           // events it missed, without having to ask. Best effort: voice must never
           // be the reason a hello fails.
           try {
-            reply(await (await daemon.voiceTasks()).state(0));
+            const voice = await daemon.voiceTasks();
+            reply(await voice.state(0));
+            // Play work, from the last snapshot (no network on hello). An old
+            // app drops the unknown frame; with Play off nothing is sent.
+            const play = voice.playHello();
+            if (play) reply(play);
           } catch {
             // Older state on disk or a failing disk; the next voice.sync retries.
           }
@@ -437,6 +442,23 @@ export async function handleMessage(raw: string, ctx: HandlerContext): Promise<v
       // Voice orchestration. One implementation here serves both transports; the
       // events themselves are broadcast by the service as tasks change, so a
       // reply only ever answers the asker.
+      case "play.state": {
+        reply(await (await daemon.voiceTasks()).playState());
+        break;
+      }
+
+      case "play.answer": {
+        // The device is the one this connection proved in its hello: a frame
+        // cannot claim to be from another phone, and an unpaired socket has none.
+        reply(await (await daemon.voiceTasks()).playTap(message, ctx.deviceId));
+        break;
+      }
+
+      case "play.artifact": {
+        reply(await (await daemon.voiceTasks()).playArtifact(message));
+        break;
+      }
+
       case "voice.sync": {
         const voice = await daemon.voiceTasks();
         reply(await voice.state(message.since));

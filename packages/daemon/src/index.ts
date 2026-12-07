@@ -31,7 +31,8 @@ import type { RunningSession, SessionPeek } from "./voice/types.js";
 import { DesktopActivityWatcher, defaultDeskRoots, toWire } from "./desktop-activity/watcher.js";
 import type { wire } from "@pew2/protocol";
 import { DaemonConnectSession } from "./daemon/connect-session.js";
-import { pushVoiceRing } from "./push.js";
+import { pushPlayNotice, pushVoiceRing } from "./push.js";
+import { PlayOps } from "./play/service.js";
 import { VoiceController } from "./voice/controller.js";
 import { voicePaths } from "./voice/credentials.js";
 import { ThreadStore, threadKey } from "./voice/threads.js";
@@ -173,11 +174,18 @@ export class Daemon extends DaemonConnectSession {
             }),
         broadcast: (message) => this.send(message),
         ring: (push) =>
-          void pushVoiceRing(this.pushTargets, { ...push, badge: this.waitingOnYou() }, { relay: this.ringRelay, log: (line) => console.log(line) }),
+          void pushVoiceRing(
+            this.pushTargets,
+            { ...push, badge: this.waitingOnYou() },
+            { relay: this.ringRelay, log: (line) => console.log(line) },
+          ),
         threadFor: (sessionId) => {
           const session = this.sessions.get(sessionId);
           if (!session?.agentSessionId) return undefined;
-          return { key: threadKey(session.providerId, session.agentSessionId), label: folderName(session.cwd) };
+          return {
+            key: threadKey(session.providerId, session.agentSessionId),
+            label: folderName(session.cwd),
+          };
         },
       },
       {
@@ -199,7 +207,8 @@ export class Daemon extends DaemonConnectSession {
   async voiceChats(): Promise<VoiceChat[]> {
     const live = new Map<string, string>();
     for (const session of this.sessions.values()) {
-      if (session.agentSessionId) live.set(`${session.providerId}\u0000${session.agentSessionId}`, session.log.sessionId);
+      if (session.agentSessionId)
+        live.set(`${session.providerId}\u0000${session.agentSessionId}`, session.log.sessionId);
     }
     const chats: VoiceChat[] = [];
     for (const provider of this.providers) {
@@ -472,7 +481,8 @@ export class Daemon extends DaemonConnectSession {
     rememberTurnText(session, payload);
     const event = session.log.append(payload);
     const kind = (payload as { kind?: unknown } | null)?.kind;
-    if (kind === "permission_request" || kind === "ask_user" || kind === "ask_user_closed") this.touchInbox();
+    if (kind === "permission_request" || kind === "ask_user" || kind === "ask_user_closed")
+      this.touchInbox();
     else this.touchBoard();
     if (!session.live) return;
     if (!session.streamingReplay) {
@@ -953,34 +963,62 @@ export class Daemon extends DaemonConnectSession {
    * rather than when someone first calls. The call itself is `voice`.
    */
   voiceTasks(): Promise<VoiceService> {
-    this.voiceStarting ??= VoiceService.create({
-      dataDir: dirname(userProvidersDir(this.env)),
-      env: this.env,
-      emit: (message) => this.send(message),
-      host: this.voiceHost(),
-      projectPaths: () => this.voiceProjectPaths(),
-      usableProviders: () =>
-        this.providers
-          .filter((p) => this.isEnabled(p.manifest.id) && isAvailable(p))
-          .map((p) => p.manifest.id),
-      runningSessions: () => this.runningSessions(),
-      createWorktree: async (root, branch) => {
-        const made = await createWorktree({ repoRoot: root, ...(branch ? { branch } : null) });
-        // Published like a chosen project: the app may only open a session in
-        // a path this daemon announced, and voice's registry reads this file.
-        if (made.ok) await this.rememberProject(made.value.path);
-        return made;
-      },
-      peekSession: (sessionId) => this.peekSession(sessionId),
-      dave: daveClient(this.env),
-      note: (callId, note) => this.voice.noteCall(callId, note),
-      callInProgress: (callId) => this.voice.callInProgress(callId),
-    }).then((service) => {
-      if (this.voiceStopped) service.dispose();
-      this.voiceReady = service;
-      return service;
-    });
+    this.voiceStarting ??= this.startPlay()
+      .then((play) =>
+        VoiceService.create({
+          ...(play ? { play } : null),
+          dataDir: dirname(userProvidersDir(this.env)),
+          env: this.env,
+          emit: (message) => this.send(message),
+          host: this.voiceHost(),
+          projectPaths: () => this.voiceProjectPaths(),
+          usableProviders: () =>
+            this.providers
+              .filter((p) => this.isEnabled(p.manifest.id) && isAvailable(p))
+              .map((p) => p.manifest.id),
+          runningSessions: () => this.runningSessions(),
+          createWorktree: async (root, branch) => {
+            const made = await createWorktree({ repoRoot: root, ...(branch ? { branch } : null) });
+            // Published like a chosen project: the app may only open a session in
+            // a path this daemon announced, and voice's registry reads this file.
+            if (made.ok) await this.rememberProject(made.value.path);
+            return made;
+          },
+          peekSession: (sessionId) => this.peekSession(sessionId),
+          dave: daveClient(this.env),
+          note: (callId, note) => this.voice.noteCall(callId, note),
+          callInProgress: (callId) => this.voice.callInProgress(callId),
+        }),
+      )
+      .then((service) => {
+        if (this.voiceStopped) service.dispose();
+        else service.play?.start();
+        this.voiceReady = service;
+        return service;
+      });
     return this.voiceStarting;
+  }
+
+  /**
+   * EZ Coder Play (`PEW2_PLAY=off` turns it off). Following its events is
+   * passive: the daemon never starts the Play service by itself, only when
+   * the operator asks for Play work. Never fails voice: Play just is absent.
+   */
+  private async startPlay(): Promise<PlayOps | undefined> {
+    try {
+      return await PlayOps.create({
+        dataDir: dirname(userProvidersDir(this.env)),
+        env: this.env,
+        emit: (message) => this.send(message),
+        notify: (notice) => {
+          void pushPlayNotice(this.pushTargets, notice);
+          this.voiceReady?.notePlay(notice);
+        },
+      });
+    } catch (error) {
+      console.error("[play] could not start:", error);
+      return undefined;
+    }
   }
 
   private startVoice() {

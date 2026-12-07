@@ -106,8 +106,8 @@ export class PlayWatcher {
   async reconcile(): Promise<boolean> {
     const { client } = this.options;
     const [objectives, approvals] = await Promise.all([
-      client.call("GET", "/play/v1/objectives"),
-      client.call("GET", "/play/v1/approvals?state=pending"),
+      client.call("GET", "/play/v1/objectives", undefined, { start: false }),
+      client.call("GET", "/play/v1/approvals?state=pending", undefined, { start: false }),
     ]);
     if (!objectives.ok || !approvals.ok) return false;
     this.objectives.clear();
@@ -187,6 +187,8 @@ export class PlayWatcher {
       const r = await client.call(
         "GET",
         `/play/v1/objectives/${encodeURIComponent(event.objectiveId)}`,
+        undefined,
+        { start: false },
       );
       objective = r.ok ? readObjective(r.value) : undefined;
       if (objective) this.objectives.set(objective.objectiveId, objective);
@@ -221,7 +223,9 @@ export class PlayWatcher {
   private async fastForward(): Promise<void> {
     const { auth, client } = this.options;
     for (let page = 0; page < 200; page++) {
-      const r = await client.call("GET", `/play/v1/events?after=${auth.cursor}&once=1`);
+      const r = await client.call("GET", `/play/v1/events?after=${auth.cursor}&once=1`, undefined, {
+        start: false,
+      });
       if (!r.ok) return;
       const seqs = itemsOf(r.value, "events")
         .map((raw) => readEvent(raw)?.seq ?? -1)
@@ -233,7 +237,9 @@ export class PlayWatcher {
   }
 
   private async findApproval(approvalId: string): Promise<PlayApprovalRec | undefined> {
-    const r = await this.options.client.call("GET", "/play/v1/approvals?state=pending");
+    const r = await this.options.client.call("GET", "/play/v1/approvals?state=pending", undefined, {
+      start: false,
+    });
     if (!r.ok) return undefined;
     for (const raw of itemsOf(r.value, "approvals")) {
       const a = readApproval(raw);

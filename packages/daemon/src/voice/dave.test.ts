@@ -386,96 +386,7 @@ test("project: resolves against DAVE's own names and summarises one project", as
   expect(h.seen.some((s) => s.url.includes("zzzqqq"))).toBe(false);
 });
 
-// ---- delegation -------------------------------------------------------------
-
-test("delegate: first call asks and starts nothing; a bad token starts nothing", async () => {
-  const h = harness();
-  const first = await h.call("delegate_backlog_item", { objectiveId: "o1" });
-  expect(first.output).toMatchObject({
-    needsConfirmation: true,
-    question: "Send EZ Coder to acme-portal: Do o1?",
-  });
-  expect(h.store.tasks()).toHaveLength(0);
-
-  const forged = await h.call("delegate_backlog_item", {
-    objectiveId: "o1",
-    confirmToken: "nope",
-    userConfirmed: true,
-  });
-  expect(forged.output).toMatchObject({ needsConfirmation: true });
-  const unconfirmed = await h.call("delegate_backlog_item", {
-    objectiveId: "o1",
-    confirmToken: (first.output as { confirmToken: string }).confirmToken,
-  });
-  expect(unconfirmed.output).toMatchObject({ needsConfirmation: true });
-  expect(h.store.tasks()).toHaveLength(0);
-});
-
-test("delegate: a confirmed yes starts exactly one EZ Coder task with the redacted brief; a retry is a duplicate", async () => {
-  const h = harness();
-  const first = await h.call("delegate_backlog_item", {
-    objectiveId: "o1",
-    extra: "keep it small",
-  });
-  const confirmToken = (first.output as { confirmToken: string }).confirmToken;
-  const yes = await h.call("delegate_backlog_item", {
-    objectiveId: "o1",
-    extra: "keep it small",
-    confirmToken,
-    userConfirmed: true,
-  });
-  expect(yes.output).toMatchObject({ delegated: true, task: { project: "acme-portal" } });
-  const tasks = h.store.tasks();
-  expect(tasks).toHaveLength(1);
-  expect(tasks[0]).toMatchObject({
-    providerId: "ezcoder",
-    cwd: "/code/acme-portal",
-    title: "Do o1",
-  });
-  expect(tasks[0]?.prompt).toContain("Implement o1 in Acme Portal.");
-  expect(tasks[0]?.prompt).toEndWith("User's note: keep it small");
-  expect(tasks[0]?.prompt).not.toContain("sk-abcdefghijklmnopqrstuvwxyz123456");
-
-  const again = await h.call("delegate_backlog_item", {
-    objectiveId: "o1",
-    extra: "keep it small",
-    confirmToken,
-    userConfirmed: true,
-  });
-  expect(again.output).toMatchObject({ delegated: false, duplicate: true });
-  expect(h.store.tasks()).toHaveLength(1);
-});
-
-test("delegate: a human-only step is refused and never fetches a brief", async () => {
-  const h = harness();
-  const r = await h.call("delegate_backlog_item", { objectiveId: "o3" });
-  expect(r.output).toMatchObject({
-    delegated: false,
-    humanStep: true,
-    say: "That's a step for you: Call the client",
-  });
-  expect(h.seen.some((s) => s.url.includes("/brief"))).toBe(false);
-  expect(h.store.tasks()).toHaveLength(0);
-});
-
-test("delegate: never falls back to another agent when EZ Coder is missing", async () => {
-  const h = harness({ providers: ["echo", "claude"] });
-  const r = await h.call("delegate_backlog_item", { objectiveId: "o1" });
-  expect(r).toMatchObject({ ok: false, error: "EZ Coder isn't available on the computer." });
-  expect(h.store.tasks()).toHaveLength(0);
-});
-
-test("delegate: a stale objective asks to check again; no matching project asks instead of guessing", async () => {
-  const h = harness();
-  expect((await h.call("delegate_backlog_item", { objectiveId: "gone" })).output).toMatchObject({
-    stale: true,
-  });
-
-  const unmatched = harness({ paths: ["/code/pew2"] });
-  const r = await unmatched.call("delegate_backlog_item", { objectiveId: "o1" });
-  expect(r.output).toMatchObject({ delegated: false, needsClarification: true });
-  expect(unmatched.store.tasks()).toHaveLength(0);
-});
+// Delegation now plans in EZ Coder Play: see `../play/delegate.test.ts`.
 
 // ---- DAVE the assistant vs. the dave project ----------------------------------
 
@@ -610,8 +521,9 @@ test("the backlog tools are not named for dave, and their old names still answer
   const today = await h.call("check_backlog", { about: "priorities" });
   const legacy = await h.call("check_with_dave", { about: "priorities" });
   expect(legacy).toEqual(today);
+  // The old name still reaches delegation, which now plans only in EZ Coder Play.
   const ask = await h.call("delegate_dave_task", { objectiveId: "o1" });
-  expect(ask.output).toMatchObject({ needsConfirmation: true });
+  expect(ask).toMatchObject({ ok: false, error: "EZ Coder Play isn't available on the computer." });
   expect(h.store.tasks()).toHaveLength(0);
 });
 

@@ -23,7 +23,13 @@
  * name and the agent's opening line. Everything else in pew2 stays sealed; this
  * one string does not, and that is the price of an instant notification.
  */
-import { endsTurn, noticeBody, noticeTitle, type NoticeKind, type NoticeOrigin } from "@pew2/protocol";
+import {
+  endsTurn,
+  noticeBody,
+  noticeTitle,
+  type NoticeKind,
+  type NoticeOrigin,
+} from "@pew2/protocol";
 
 /** Expo's push endpoint. Needs no credentials of ours; EAS holds those. */
 const PUSH_URL = "https://exp.host/--/api/v2/push/send";
@@ -346,7 +352,11 @@ export function relayOrigin(url: string | undefined): string | undefined {
  *
  * @returns the devices rung by VoIP, for tests and logs.
  */
-export async function pushVoiceRing(registry: PushRegistry, ring: VoiceRingPush, options: RingOptions = {}): Promise<string[]> {
+export async function pushVoiceRing(
+  registry: PushRegistry,
+  ring: VoiceRingPush,
+  options: RingOptions = {},
+): Promise<string[]> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const ringId = options.ringId ?? `ring_${Date.now().toString(36)}`;
   const rung: string[] = [];
@@ -363,9 +373,11 @@ export async function pushVoiceRing(registry: PushRegistry, ring: VoiceRingPush,
   }
   const banners = registry.entries().filter(([deviceId]) => !rung.includes(deviceId));
   if (!options.relay) options.log?.("[voice] no relay: no call, banner only");
-  else if (registry.voipList().length === 0) options.log?.("[voice] no phone registered for calls: banner only");
+  else if (registry.voipList().length === 0)
+    options.log?.("[voice] no phone registered for calls: banner only");
   if (banners.length > 0) options.log?.(`[voice] banner to ${banners.length} phone(s)`);
-  if (rung.length === 0 && banners.length === 0) options.log?.("[voice] nothing to ring: no phone registered for alerts");
+  if (rung.length === 0 && banners.length === 0)
+    options.log?.("[voice] nothing to ring: no phone registered for alerts");
   if (banners.length > 0) {
     const messages = voiceRingMessages(registry, ring).filter((message) =>
       banners.some(([, target]) => target.token === message.to),
@@ -417,4 +429,52 @@ async function sendMessages(registry: PushRegistry, messages: { to: string }[]):
     // Offline desktop, DNS failure, Expo outage. Nothing here is worth
     // interrupting the session that just finished successfully.
   }
+}
+
+/** What a Play notice says on the lock screen, and where a tap leads (the Tasks screen's Work section). */
+export interface PlayPush {
+  kind: string;
+  title: string;
+  body: string;
+  objectiveId?: string;
+  approvalId?: string;
+  badge?: number;
+}
+
+export type PlayPushMessage = ExpoMessage<{
+  play: true;
+  kind: string;
+  objectiveId?: string;
+  approvalId?: string;
+}>;
+
+/**
+ * EZ Coder Play news: an approval, a scope request, a job that stopped, work
+ * awaiting verification. Same honesty as a turn banner: title and body are
+ * visible to the push service, so they carry a title and a short summary only,
+ * never commands, paths or evidence.
+ */
+export function playPushMessages(registry: PushRegistry, push: PlayPush): PlayPushMessage[] {
+  return registry.list().map((target) => ({
+    to: target.token,
+    title: push.title.slice(0, 80),
+    body: push.body.slice(0, 160),
+    data: {
+      play: true,
+      kind: push.kind,
+      ...(push.objectiveId ? { objectiveId: push.objectiveId } : null),
+      ...(push.approvalId ? { approvalId: push.approvalId } : null),
+    },
+    sound: "default",
+    ...(target.channelId ? { channelId: target.channelId } : null),
+    ...(push.badge !== undefined ? { badge: push.badge } : null),
+    ...(target.platform === "ios" ? { mutableContent: true } : null),
+    priority: "high",
+  }));
+}
+
+/** Never throws, no retry: like a turn push. */
+export async function pushPlayNotice(registry: PushRegistry, push: PlayPush): Promise<void> {
+  if (registry.size === 0) return;
+  await sendMessages(registry, playPushMessages(registry, push));
 }

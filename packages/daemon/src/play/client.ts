@@ -196,21 +196,21 @@ export class PlayClient {
    * most once per backoff window (30 s, doubling to 10 min), and concurrent
    * callers share it.
    */
-  async connection(): Promise<PlayResult<ServiceInfo>> {
+  async connection(start = true): Promise<PlayResult<ServiceInfo>> {
     const info = await this.serviceInfo();
     if (info && (await this.healthy(info))) {
       this.backoff = START_BACKOFF_MS;
       return { ok: true, value: info };
     }
-    const start = this.options.startService === undefined ? undefined : this.options.startService;
-    if (!start) return fail("unavailable");
+    const spawnIt = this.options.startService ?? undefined;
+    if (!start || !spawnIt) return fail("unavailable");
     if (!this.starting) {
       if (this.now() - this.lastStart < this.backoff && this.lastStart > 0)
         return fail("unavailable");
       this.lastStart = this.now();
       this.starting = (async () => {
         try {
-          await start();
+          await spawnIt();
           const deadline = this.now() + START_WAIT_MS;
           while (this.now() < deadline) {
             const next = await this.serviceInfo();
@@ -323,8 +323,9 @@ export class PlayClient {
     method: "GET" | "POST",
     path: string,
     body?: unknown,
+    opts: { start?: boolean } = {},
   ): Promise<PlayResult<unknown> & { status?: number }> {
-    const conn = await this.connection();
+    const conn = await this.connection(opts.start ?? true);
     if (!conn.ok) return conn;
     const text = body === undefined ? undefined : JSON.stringify(body);
     if (text !== undefined && Buffer.byteLength(text) > MAX_REQUEST_BYTES)
@@ -402,7 +403,8 @@ export class PlayClient {
     onEvent: (raw: unknown) => void,
     signal: AbortSignal,
   ): Promise<PlayResult<void>> {
-    const conn = await this.connection();
+    // Following is passive: it never starts the service; only an operator act does.
+    const conn = await this.connection(false);
     if (!conn.ok) return conn;
     let response: Response;
     try {
