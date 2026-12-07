@@ -186,16 +186,6 @@ async function forge(kit: Kit, objectiveId: string): Promise<{ pass: boolean; ou
   const pause = { objectiveId, action: "pause" };
   const control = `/play/v1/objectives/${objectiveId}/control`;
   const results: Out[] = [];
-  // Fabricated: a random key, so the MAC is wrong.
-  results.push(
-    await forged(
-      kit,
-      "fabricated",
-      control,
-      mintGrant(randomBytes(32), { kind: "control", operator, subject: pause, now: Date.now() }),
-      ["bad_mac"],
-    ),
-  );
   // Expired: signed correctly, but issued two hours ago with a 15-minute life.
   results.push(
     await forged(
@@ -245,6 +235,17 @@ async function forge(kit: Kit, objectiveId: string): Promise<{ pass: boolean; ou
     pass: true,
   });
   results.push(await forged(kit, "replayed", control, resume, ["replayed"]));
+  // Fabricated: a random key, so the MAC is wrong. Sent last: a bad_mac makes the client
+  // re-pair (rotating the key), which would turn the correctly signed grants above into bad_mac.
+  results.push(
+    await forged(
+      kit,
+      "fabricated",
+      control,
+      mintGrant(randomBytes(32), { kind: "control", operator, subject: pause, now: Date.now() }),
+      ["bad_mac"],
+    ),
+  );
   return { pass: results.every((r) => r.pass === true), out: { results } };
 }
 
