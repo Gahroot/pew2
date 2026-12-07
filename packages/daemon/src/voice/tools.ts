@@ -32,6 +32,12 @@ export interface VoicePort {
   callWhenDone?(sessionId: string, folder: string | undefined): void;
   /** Let a session ring (or stop it); returns whether ringing is switched on at all. Optional for older ports/tests. */
   setRing?(sessionId: string, on: boolean): { ringing: boolean };
+  /**
+   * Approvals EZ Coder Play work waits on (`play/service.ts` `waiting()`).
+   * Answered only with `answer_play_approval`, never `answer_permission`, and
+   * never by any auto-approval policy. Absent: Play is off or an older host.
+   */
+  playWaiting?(): Record<string, unknown>[];
   /** Pew acted on a session: touch its lane on the call board, optionally with a line. */
   mark?(sessionId: string, line?: { kind: "pew" | "note"; text: string }): void;
 }
@@ -223,14 +229,16 @@ export function runVoiceTool(name: string, rawArgs: string, port: VoicePort): To
   switch (name) {
     case "list_waiting": {
       const items = port.items();
+      const play = port.playWaiting?.() ?? [];
       return out({
         ok: true,
+        ...(play.length ? { play } : null),
         items: items.map((item) => {
           if (item.kind !== "question") return brief(item);
           const questions = spokenQuestions(port.askQuestions?.(item.sessionId, item.requestId));
           return questions ? { ...brief(item), questions } : brief(item);
         }),
-        say: items.length === 0 ? "Nothing's waiting." : `${items.length} waiting.`,
+        say: items.length + play.length === 0 ? "Nothing's waiting." : `${items.length + play.length} waiting.`,
       });
     }
 

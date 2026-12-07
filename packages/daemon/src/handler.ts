@@ -836,6 +836,7 @@ function voicePort(ctx: HandlerContext, callId: string): VoicePort {
       return { ringing: daemon.voice.currentPrefs.mode === "onthego" };
     },
     mark: (sessionId, line) => daemon.voice.markBoard(callId, sessionId, line),
+    playWaiting: () => daemon.playWaiting(),
   };
 }
 

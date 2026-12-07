@@ -9,6 +9,7 @@
 import { coalesce } from "./classify.js";
 import { BACKLOG_TOOLS, runBacklogTool, backlogToolName, type DaveClient } from "./dave.js";
 import type { PlayOps } from "../play/service.js";
+import { PLAY_INSTRUCTIONS, PLAY_TOOL_NAMES, PLAY_TOOLS, runPlayTool } from "../play/tools.js";
 import { isDaveProject, routeDave } from "./daveIntent.js";
 import { noteToolCall, REFERENCE_TOOLS, resolveReference, runReferenceTool, type FocusGoal, type ResolveContext } from "./focus.js";
 import { GOAL_TOOLS, isGoalTool, runGoalTool, type GoalToolContext } from "./goalTools.js";
@@ -192,13 +193,20 @@ export const TASK_TOOLS: readonly ToolDef[] = [...CORE_TOOLS, ...GOAL_TOOLS, ...
  * `BACKLOG_TOOLS` is not initialised yet while this one loads.
  */
 export function isTaskTool(name: string): boolean {
-  return TASK_TOOLS.some((t) => t.name === name) || BACKLOG_TOOLS.some((t) => t.name === name);
+  return TASK_TOOLS.some((t) => t.name === name) || BACKLOG_TOOLS.some((t) => t.name === name) || PLAY_TOOL_NAMES.has(name);
 }
 
 /** The task tools for one call; DAVE's only when the host has a DAVE client. */
-export function callTools(options: { backlogTools?: boolean } = {}): readonly ToolDef[] {
-  return options.backlogTools ? [...TASK_TOOLS, ...BACKLOG_TOOLS] : TASK_TOOLS;
+export function callTools(options: { backlogTools?: boolean; playTools?: boolean } = {}): readonly ToolDef[] {
+  return [
+    ...TASK_TOOLS,
+    ...(options.backlogTools ? BACKLOG_TOOLS : []),
+    ...(options.playTools ? (PLAY_TOOLS as unknown as readonly ToolDef[]) : []),
+  ];
 }
+
+/** The Play paragraph of the call instructions, when Play is on. */
+export const PLAY_TASK_INSTRUCTIONS = PLAY_INSTRUCTIONS;
 
 // ---- instructions -----------------------------------------------------------
 
@@ -769,6 +777,17 @@ export class ToolExecutor {
         confirm: this.confirm,
         now: this.deps.now ?? Date.now,
         ...(this.deps.play ? { play: this.deps.play } : null),
+      });
+    }
+
+    if (PLAY_TOOL_NAMES.has(name)) {
+      const play = this.deps.play;
+      if (!play) return fail("EZ Coder Play isn't available on the computer.");
+      return runPlayTool(name, args, {
+        play,
+        ...(this.deps.dave ? { dave: this.deps.dave } : null),
+        projects: this.deps.projects,
+        refs: () => store.focusRefs(),
       });
     }
 

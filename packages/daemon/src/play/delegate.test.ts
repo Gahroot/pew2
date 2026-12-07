@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdir, mkdtemp, realpath, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fakeProposal } from "./fakePlay.js";
 import { playKit, type Kit } from "./testkit.js";
 
@@ -99,4 +102,20 @@ test("delegate on an unknown or malformed objective says stale and plans nothing
     stale: true,
   });
   expect(k.fake.objectives.size).toBe(0);
+});
+
+test("delegate matches DAVE's realpath targets to a symlinked registry path", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pew2-real-"));
+  await mkdir(join(root, "real", "billing-api"), { recursive: true });
+  await symlink(join(root, "real"), join(root, "link"));
+  const real = await realpath(join(root, "real", "billing-api"));
+  const k = await kit({
+    paths: [join(root, "link", "billing-api")],
+    proposals: [fakeProposal({ targets: [{ path: real, name: "Billing (DAVE)" }] })],
+  });
+  const r = await k.call("delegate_backlog_item", { objectiveId: ID });
+  const projects = (
+    r.output as { projects: { name: string; role: string; notKnownHere?: boolean }[] }
+  ).projects;
+  expect(projects).toEqual([{ name: "billing-api", role: "primary" }]);
 });

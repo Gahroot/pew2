@@ -697,6 +697,28 @@ export class PlayOps {
     };
   }
 
+  /** Put an objective's evidence on the phone (`show_evidence`): the bytes are fetched by the phone, per artifact. */
+  showEvidence(objectiveId: string, artifactIds: string[]): void {
+    this.deps.emit?.(this.stateMessage({ objectiveId, artifactIds: artifactIds.slice(0, 20) }));
+  }
+
+  /** Pending approvals for `list_waiting`, with what, why, consequence and whether they block delivery. */
+  waiting(): Record<string, unknown>[] {
+    const titles = new Map(this.watcher.objectiveList().map((o) => [o.objectiveId, o.title]));
+    return this.watcher
+      .pendingApprovals()
+      .slice(0, 20)
+      .map((a) => waitingItem(a, a.objectiveId ? titles.get(a.objectiveId) : undefined));
+  }
+
+  /** For the opening check-in: approvals waiting, and work finished but not verified. */
+  counts(): { approvals: number; finished: number } {
+    return {
+      approvals: this.watcher.pendingApprovals().length,
+      finished: this.watcher.objectiveList().filter((o) => o.state === "completed").length,
+    };
+  }
+
   /** A fresh snapshot for a phone that asked. */
   async state(): Promise<wire.PlayStateMessage> {
     this.watcher.connected = await this.watcher.reconcile();
@@ -725,6 +747,29 @@ export class PlayOps {
 }
 
 // ---- pure helpers ---------------------------------------------------------------
+
+/** One Play approval as `list_waiting` tells it; strings speakable, paths as folder names. */
+export function waitingItem(a: PlayApprovalRec, title?: string): Record<string, unknown> {
+  return {
+    approvalId: a.approvalId,
+    kind: a.kind,
+    project: base(a.project),
+    ...(title ? { work: speakable(title, 80) } : null),
+    what: speakable(a.action.summary, 160),
+    ...(a.kind === "risky" && a.action.detail
+      ? { exactly: speakable(a.action.detail, 160) }
+      : null),
+    why: speakable(a.why, 160),
+    consequence: speakable(a.consequence, 160),
+    blocksDelivery: a.blocksDelivery,
+    ...(a.addProjects?.length ? { addProjects: a.addProjects.map(base) } : null),
+    ...(a.options?.length ? { options: a.options.slice(0, 6).map((o) => speakable(o, 60)) } : null),
+    next:
+      a.kind === "scope"
+        ? "expand_scope to allow (needs a yes), answer_play_approval deny to refuse."
+        : "answer_play_approval; approving a risky step needs a confirmToken and a yes.",
+  };
+}
 
 function planReady(o: PlayObjectiveRec): PlayResult<string> {
   if (o.state === "planning")

@@ -23,7 +23,23 @@ export const FOCUS_HALF_LIFE_MS: Readonly<Record<FocusRef["kind"], number>> = {
   goal: 24 * HOUR,
   result: 6 * HOUR,
   question: Number.POSITIVE_INFINITY,
+  objective: 24 * HOUR,
+  job: 6 * HOUR,
+  approval: 6 * HOUR,
 };
+
+/** Tools whose results name EZ Coder Play objectives, jobs and approvals. */
+const PLAY_FOCUS_TOOLS: ReadonlySet<string> = new Set([
+  "delegate_backlog_item",
+  "plan_backlog_item",
+  "start_planned_work",
+  "work_status",
+  "answer_play_approval",
+  "control_work",
+  "expand_scope",
+  "show_evidence",
+  "verify_work",
+]);
 
 /** Below this, a ref is too faded to act on without asking. */
 const MIN_SALIENCE = 0.1;
@@ -243,6 +259,32 @@ export function noteToolCall(
         via,
       });
     }
+  }
+  // EZ Coder Play work: only ids a Play tool itself returned, labelled by its own title.
+  if (PLAY_FOCUS_TOOLS.has(call.name)) {
+    const out = record(call.output);
+    const objectiveId = str(out?.objectiveId);
+    if (objectiveId?.startsWith("po_")) {
+      next = upsert(next, {
+        kind: "objective",
+        id: objectiveId,
+        label: label(str(out?.title) ?? "the work"),
+        at: ctx.now,
+        via,
+      });
+    }
+    const jobId = str(call.args.jobId);
+    if (jobId?.startsWith("pj_"))
+      next = upsert(next, { kind: "job", id: jobId, label: label(jobId), at: ctx.now, via });
+    const approvalId = str(out?.approvalId) ?? str(call.args.approvalId);
+    if (approvalId?.startsWith("pa_"))
+      next = upsert(next, {
+        kind: "approval",
+        id: approvalId,
+        label: label(approvalId),
+        at: ctx.now,
+        via,
+      });
   }
   const requestId = first(list, "requestId");
   if (requestId && task?.question?.requestId === requestId) {
@@ -536,6 +578,11 @@ export function focusContext(
       `Working memory: last result ${speakable(result.label, 80)}, ${state} [${result.id}]`,
     );
   }
+  const objective = top("objective");
+  if (objective)
+    lines.push(
+      `Working memory: current EZ Coder work ${speakable(objective.label, 80)} [${objective.id}]`,
+    );
   const question = top("question");
   if (question)
     lines.push(

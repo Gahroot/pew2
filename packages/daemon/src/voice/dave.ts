@@ -20,6 +20,7 @@
  *    starts EZ Coder. DAVE itself never launches anything.
  */
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { z } from "zod";
 import type { Orchestrator } from "./dispatcher.js";
 import { resolveProject } from "./registry.js";
@@ -1029,9 +1030,19 @@ export function targetProjects(
   proposal: Proposal,
   projects: readonly VoiceProject[],
 ): TargetProject[] {
-  const norm = (p: string) => p.replace(/[\\/]+$/, "") || p;
+  // DAVE sends realpaths (contract §0); the registry may hold a symlinked
+  // spelling of the same checkout (/tmp vs /private/tmp, a linked home).
+  const norm = (p: string) => {
+    const trimmed = p.replace(/[\\/]+$/, "") || p;
+    try {
+      return realpathSync.native(trimmed);
+    } catch {
+      return trimmed;
+    }
+  };
   return proposal.targets.map((t) => {
-    const known = projects.find((p) => norm(p.path) === norm(t.path));
+    const want = norm(t.path);
+    const known = projects.find((p) => !p.worktree && norm(p.path) === want);
     return {
       path: t.path,
       name: known?.name ?? t.name,

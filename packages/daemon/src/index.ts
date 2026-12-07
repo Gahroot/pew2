@@ -953,6 +953,11 @@ export class Daemon extends DaemonConnectSession {
   // ---- voice orchestration -------------------------------------------------
 
   private voiceReady?: VoiceService;
+
+  /** Play approvals for a call's `list_waiting`; empty until voice (and Play) is up. */
+  playWaiting(): Record<string, unknown>[] {
+    return this.voiceReady?.playWaiting() ?? [];
+  }
   private voiceStarting?: Promise<VoiceService>;
   private voiceStopped = false;
 

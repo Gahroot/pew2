@@ -46,7 +46,8 @@ export interface StoredGoal {
  * project" resolve to real ids. Persisted so it survives a new voice session.
  */
 export interface FocusRef {
-  kind: "project" | "task" | "goal" | "result" | "question";
+  /** objective/job/approval: EZ Coder Play work (`play/tools.ts`). */
+  kind: "project" | "task" | "goal" | "result" | "question" | "objective" | "job" | "approval";
   id: string;
   /** Speakable name for it. */
   label: string;

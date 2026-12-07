@@ -32,6 +32,7 @@ import {
 import {
   callTools,
   isTaskTool,
+  PLAY_TASK_INSTRUCTIONS,
   projectForPath,
   TASK_INSTRUCTIONS,
   ToolExecutor,
@@ -298,6 +299,11 @@ export class VoiceService {
     };
   }
 
+  /** Play approvals for `list_waiting`; empty when Play is off. */
+  playWaiting(): Record<string, unknown>[] {
+    return this.deps.play?.waiting() ?? [];
+  }
+
   /** Play news to every call in progress, spoken at the next pause. */
   notePlay(notice: PlayNotice): void {
     if (!this.deps.note) return;
@@ -519,13 +525,17 @@ export class VoiceService {
     }
     const instructions = [
       TASK_INSTRUCTIONS,
+      this.deps.play ? PLAY_TASK_INSTRUCTIONS : "",
       `Tasks now:\n${contextText(snapshot)}${desk ? `\n\n${desk}` : ""}`,
       checkin.say ? `Check-in: ${checkin.say}` : "",
       memory,
     ]
       .filter(Boolean)
       .join("\n\n");
-    return { instructions, tools: callTools({ backlogTools: !!this.deps.dave }) };
+    return {
+      instructions,
+      tools: callTools({ backlogTools: !!this.deps.dave, playTools: !!this.deps.play }),
+    };
   }
 
   /**
@@ -558,6 +568,7 @@ export class VoiceService {
       openQuestions: tasks.filter((t) => t.question && !TERMINAL.has(t.state)).length,
       deskNeedsYou: live.filter((s) => s.state === "needs_you" && !owned.has(s.sessionId)).length,
       dave: dave.projects,
+      ...(this.deps.play ? { play: this.deps.play.counts() } : null),
       now: this.now(),
     });
     return {

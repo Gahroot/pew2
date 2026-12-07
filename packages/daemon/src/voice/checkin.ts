@@ -31,6 +31,8 @@ export interface CheckinInput {
   goalChanges?: readonly CheckinGoalChange[];
   /** DAVE projects with a new top recommendation (`daveChanges(...).projects`). */
   dave?: readonly string[];
+  /** EZ Coder Play: approvals waiting on the user, and work finished but not yet verified. */
+  play?: { approvals: number; finished: number };
   /** Unused today; kept so wording that depends on time stays injectable. */
   now: number;
 }
@@ -146,6 +148,16 @@ export function buildCheckin(input: CheckinInput): Checkin {
     );
   if (passed.size)
     parts.push(`${num(passed.size)} ${plural(passed.size, "goal passed", "goals passed")}`);
+  const playApprovals = Math.max(0, input.play?.approvals ?? 0);
+  const playFinished = Math.max(0, input.play?.finished ?? 0);
+  if (playApprovals)
+    parts.push(
+      `EZ Coder work has ${num(playApprovals)} ${plural(playApprovals, "approval", "approvals")} waiting`,
+    );
+  if (playFinished)
+    parts.push(
+      `${num(playFinished)} ${plural(playFinished, "piece of EZ Coder work is", "pieces of EZ Coder work are")} done and waiting for you to verify`,
+    );
   const daveText = daveClause(dave);
   if (daveText) parts.push(daveText);
 
@@ -157,7 +169,7 @@ export function buildCheckin(input: CheckinInput): Checkin {
     ...(say ? { say } : null),
     finished,
     failed,
-    needsYou: approvals + questions + goalsNeedYou.size + desk,
+    needsYou: approvals + questions + goalsNeedYou.size + desk + playApprovals + playFinished,
     milestones: milestones + passed.size,
     dave,
   };
