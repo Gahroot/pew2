@@ -11,6 +11,30 @@ installs them separately, and what an app and a daemon must agree on is
 
 Dates are the day the tag was cut.
 
+## 0.10.0 — 2026-12-07
+
+### Added
+
+- **Backlog work goes through EZ Coder Play.** When Pew hands a backlog item to
+  an agent, it now asks Play to plan it first, and nothing starts until you
+  authorize the plan. There is no fallback to running an agent directly: without
+  Play, delegating is refused in words.
+- **Pew can run that work by voice.** Plan an item, start planned work, ask how
+  it is going, answer Play's approvals, pause or stop it, widen its scope, look
+  at its evidence and verify it. Anything that starts, widens, ends or accepts
+  work is read back and needs a spoken yes first, and Play's approvals are never
+  answered automatically.
+- **The app's Tasks screen has a Work section** for Play objectives, plans,
+  approvals and evidence, with taps to authorize, approve, control and verify.
+  Evidence shows what the agent claimed beside what was observed.
+- **Push notices for Play work** when an approval is waiting, a job fails or
+  work is finished; tapping one opens Tasks at that item.
+
+### Changed
+
+- **Releases, the installers and self-update now come from
+  [Gahroot/pew2](https://github.com/Gahroot/pew2/releases).**
+
 ## 0.9.25 — 2026-10-20
 
 ### Changed
