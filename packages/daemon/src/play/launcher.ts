@@ -25,7 +25,11 @@ import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import nodePath, { dirname } from "node:path";
+
+/** Path rules of the platform being resolved for (tests resolve for another OS than the host). */
+const pathFor = (platform: NodeJS.Platform) =>
+  platform === "win32" ? nodePath.win32 : nodePath.posix;
 
 /** The first EZ Coder release with `ezcoder play-service` and `/play/v1`. The one place this lives. */
 export const MIN_PLAY_VERSION = "6.3.0";
@@ -87,12 +91,16 @@ const BIN_NAMES = (platform: NodeJS.Platform) =>
   platform === "win32" ? ["ezcoder.cmd", "ezcoder.exe", "ezcoder"] : ["ezcoder"];
 
 /** Pew's environment minus its own secrets, with `binDir` first on PATH so `#!/usr/bin/env node` finds its sibling. */
-export function childEnv(env: NodeJS.ProcessEnv, binDir?: string): NodeJS.ProcessEnv {
+export function childEnv(
+  env: NodeJS.ProcessEnv,
+  binDir?: string,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) if (!k.startsWith("PEW2_")) out[k] = v;
   if (binDir) {
     const key = Object.keys(out).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
-    out[key] = [binDir, out[key]].filter(Boolean).join(delimiter);
+    out[key] = [binDir, out[key]].filter(Boolean).join(pathFor(platform).delimiter);
   }
   return out;
 }
@@ -100,6 +108,10 @@ export function childEnv(env: NodeJS.ProcessEnv, binDir?: string): NodeJS.Proces
 /** Every distinct absolute `ezcoder` candidate, in priority order. */
 export async function ezcoderCandidates(deps: LauncherDeps): Promise<string[]> {
   const { env, home, platform } = deps;
+  const P = pathFor(platform);
+  const delimiter = P.delimiter;
+  const isAbsolute = (p: string) => P.isAbsolute(p);
+  const join = (...parts: string[]) => P.join(...parts);
   const names = BIN_NAMES(platform);
   const out: string[] = [];
   const add = async (path: string) => {
@@ -136,6 +148,8 @@ async function appBundle(
   deps: LauncherDeps,
 ): Promise<{ ok: true; spec: LaunchSpec } | { ok: false; present: boolean }> {
   if (deps.platform !== "darwin") return { ok: false, present: false };
+  const P = pathFor(deps.platform);
+  const join = (...parts: string[]) => P.join(...parts);
   let present = false;
   for (const app of [
     "/Applications/EZ Coder.app",
@@ -182,7 +196,7 @@ export async function resolveLauncher(deps: LauncherDeps): Promise<Resolution> {
   const min = deps.minVersion ?? MIN_PLAY_VERSION;
   let found: string | undefined;
   for (const bin of await ezcoderCandidates(deps)) {
-    const env = childEnv(deps.env, dirname(bin));
+    const env = childEnv(deps.env, pathFor(deps.platform).dirname(bin), deps.platform);
     const version = parseVersion(await deps.probeVersion(bin, env));
     if (!version) continue;
     if (compareVersions(version, min) >= 0)
