@@ -38,6 +38,26 @@ export const PlayArtifact = z.object({
 export type PlayArtifact = z.output<typeof PlayArtifact>;
 
 /** A job's evidence: what was observed (git, runner) apart from what the coder claims. */
+/** One acceptance criterion as the coder reported it: always a claim, never observed. */
+export const PlayCriterionView = z.object({
+  id: z.string().min(1).max(40),
+  /** The criterion itself, from the proposal (redacted). */
+  text: text(300).optional(),
+  /** "claimed_pass" | "claimed_fail" | "unknown" (Play's words). */
+  status: z.string().max(40),
+  note: text(300).optional(),
+});
+export type PlayCriterionView = z.output<typeof PlayCriterionView>;
+
+/** One check: `observed` when the runner ran it, otherwise only reported by the coder. */
+export const PlayCheckView = z.object({
+  name: text(200),
+  /** Absent when it never reported one. */
+  exitCode: z.number().int().optional(),
+  observed: z.boolean(),
+});
+export type PlayCheckView = z.output<typeof PlayCheckView>;
+
 export const PlayJobEvidence = z.object({
   /** Observed by git. */
   commits: z.number().int().nonnegative().default(0),
@@ -53,6 +73,10 @@ export const PlayJobEvidence = z.object({
   criteriaTotal: z.number().int().nonnegative().default(0),
   risks: z.array(text(300)).max(20).default([]),
   blockers: z.array(text(300)).max(20).default([]),
+  /** Each criterion with its status. Optional: an older daemon sends the counts only. */
+  criteria: z.array(PlayCriterionView).max(20).optional(),
+  /** Each check by name. Optional: an older daemon sends the counts only. */
+  checks: z.array(PlayCheckView).max(20).optional(),
 });
 export type PlayJobEvidence = z.output<typeof PlayJobEvidence>;
 

@@ -7,6 +7,7 @@ import {
   approvalNeedsConfirm,
   artifactShow,
   emptyPlayStore,
+  evidenceItems,
   evidenceLines,
   evictArtifacts,
   focusObjective,
@@ -426,4 +427,37 @@ test("a push waits for the snapshot only when it names just an approval", () => 
   expect(resolvePlayLink(s, { approvalId: "pa_9" })).toEqual({ settled: true, focusId: "po_7" });
   // Already answered elsewhere: open Work, nothing to focus.
   expect(resolvePlayLink(s, { approvalId: "pa_gone" })).toEqual({ settled: true });
+});
+
+test("per-criterion and per-check evidence: claimed vs observed; an older daemon's frame has none", () => {
+  const parse = (evidence: Record<string, unknown>) =>
+    wire.PlayJob.parse({ jobId: "pj_1", title: "t", project: "web", state: "completed", evidence });
+  // Older daemon: counts only, still parses, no rows.
+  const old = parse({ commits: 1, criteriaClaimedPass: 1, criteriaTotal: 1 });
+  expect(old.evidence?.criteria).toBeUndefined();
+  expect(evidenceItems(old)).toEqual([]);
+  expect(evidenceLines(old).length).toBeGreaterThan(0);
+  const job = parse({
+    criteria: [
+      { id: "ac1", text: "CSV downloads", status: "claimed_pass", note: "covered by test" },
+      { id: "ac2", status: "claimed_fail" },
+      { id: "ac3", status: "partly" },
+    ],
+    checks: [
+      { name: "npm test", exitCode: 0, observed: true },
+      { name: "smoke", exitCode: 0, observed: false },
+      { name: "lint", exitCode: 2, observed: true },
+      { name: "e2e", observed: false },
+    ],
+  });
+  expect(evidenceItems(job).map((i) => [i.basis, i.label, i.result, i.tone])).toEqual([
+    ["claimed", "CSV downloads", "passes", "dim"],
+    ["claimed", "ac2", "fails", "danger"],
+    ["claimed", "ac3", "partly", "attention"],
+    ["observed", "npm test", "passed (exit 0)", "success"],
+    ["claimed", "smoke", "passed (exit 0)", "dim"],
+    ["observed", "lint", "failed (exit 2)", "danger"],
+    ["claimed", "e2e", "no exit code", "attention"],
+  ]);
+  expect(evidenceItems(job)[0]?.note).toBe("covered by test");
 });

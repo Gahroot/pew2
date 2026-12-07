@@ -463,6 +463,65 @@ export function evidenceLines(job: PlayJob): EvidenceLine[] {
   return lines;
 }
 
+/** One criterion or check, one row of the Evidence sheet. */
+export interface EvidenceItem {
+  key: string;
+  basis: Basis;
+  /** What it is: the criterion's words (or its id), or the check's name. */
+  label: string;
+  /** Its result in words: "passes", "fails", "not reported", "exit 0", … */
+  result: string;
+  tone: Tone;
+  note?: string;
+}
+
+const CRITERION_RESULT: Record<string, { result: string; tone: Tone }> = {
+  claimed_pass: { result: "passes", tone: "dim" },
+  claimed_fail: { result: "fails", tone: "danger" },
+  unknown: { result: "not reported", tone: "attention" },
+};
+
+/**
+ * A job's criteria and checks one by one. Criteria are always the coder's
+ * claim; a check is observed only when the runner ran it. Empty from an older
+ * daemon, which sends the counts alone (`evidenceLines` still shows those).
+ */
+export function evidenceItems(job: PlayJob): EvidenceItem[] {
+  const e = job.evidence;
+  if (!e) return [];
+  const criteria = (e.criteria ?? []).map((c): EvidenceItem => {
+    const known = CRITERION_RESULT[c.status];
+    return {
+      key: `c:${c.id}`,
+      basis: "claimed",
+      label: c.text || c.id,
+      result: known?.result ?? c.status.replace(/_/g, " "),
+      tone: known?.tone ?? "attention",
+      ...(c.note ? { note: c.note } : null),
+    };
+  });
+  const checks = (e.checks ?? []).map((c, i): EvidenceItem => ({
+    key: `k:${i}:${c.name}`,
+    basis: c.observed ? "observed" : "claimed",
+    label: c.name,
+    result:
+      c.exitCode === undefined
+        ? "no exit code"
+        : c.exitCode === 0
+          ? "passed (exit 0)"
+          : `failed (exit ${c.exitCode})`,
+    tone:
+      c.exitCode === undefined
+        ? "attention"
+        : c.exitCode === 0
+          ? c.observed
+            ? "success"
+            : "dim"
+          : "danger",
+  }));
+  return [...criteria, ...checks];
+}
+
 export type ArtifactShow = "image" | "video" | "text" | "file";
 
 const TEXT_MIME = /^(text\/|application\/(json|xml|x-ndjson|yaml|x-yaml))/i;

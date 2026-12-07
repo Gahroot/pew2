@@ -17,6 +17,8 @@ export interface PlayCheck {
 
 export interface PlayCriterion {
   id: string;
+  /** The criterion's words, when the evidence carries them. */
+  text?: string;
   status: string;
   note?: string;
 }
@@ -71,6 +73,8 @@ export interface PlayObjectiveRec {
   risks: string[];
   humanOnly: string[];
   artifacts: PlayArtifactRec[];
+  /** The proposal's acceptance criteria (id → words), when Play's record carries them. */
+  acceptanceCriteria?: { id: string; text: string }[];
   channelId?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -186,7 +190,14 @@ function readEvidence(v: unknown): PlayJobEvidenceRec | undefined {
     criteria: list(r.criteria).flatMap((c) => {
       const id = str(c.id, 40);
       return id
-        ? [{ id, status: str(c.status, 40) ?? "unknown", ...opt("note", str(c.note, 500)) }]
+        ? [
+            {
+              id,
+              ...opt("text", str(c.text, 1000)),
+              status: str(c.status, 40) ?? "unknown",
+              ...opt("note", str(c.note, 500)),
+            },
+          ]
         : [];
     }),
     risks: strs(r.risks, 20, 300),
@@ -211,6 +222,16 @@ export function readJob(v: unknown): PlayJobRec | undefined {
     ...opt("parallelSafe", bool(r.parallelSafe)),
     ...opt("evidence", evidence),
   };
+}
+
+/** `[{id, text}]` acceptance criteria; undefined when there are none with words. */
+function criteriaTexts(v: unknown): { id: string; text: string }[] | undefined {
+  const out = list(v).flatMap((c) => {
+    const id = str(c.id, 40);
+    const text = str(c.text, 1000);
+    return id && text ? [{ id, text }] : [];
+  });
+  return out.length > 0 ? out.slice(0, 50) : undefined;
 }
 
 export function readObjective(v: unknown): PlayObjectiveRec | undefined {
@@ -275,6 +296,10 @@ export function readObjective(v: unknown): PlayObjectiveRec | undefined {
     humanOnly: [...strs(r.humanOnly, 20, 300), ...strs(proposal?.humanOnly, 20, 300)].slice(0, 20),
     artifacts: artifacts.filter((a) =>
       seen.has(`a:${a.artifactId}`) ? false : (seen.add(`a:${a.artifactId}`), true),
+    ),
+    ...opt(
+      "acceptanceCriteria",
+      criteriaTexts(r.acceptanceCriteria ?? proposal?.acceptanceCriteria),
     ),
     ...opt("channelId", str(r.channelId, 120)),
     ...opt("createdAt", str(r.createdAt, 40)),

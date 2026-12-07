@@ -24,6 +24,7 @@ import {
   artifactShow,
   artifactsByJob,
   dataUri,
+  evidenceItems,
   evidenceLines,
   reportText,
   stageOf,
@@ -274,6 +275,7 @@ export function EvidenceSheet({
                 ? objective.jobs.find((j) => j.jobId === group.jobId)
                 : undefined;
               const lines = job ? evidenceLines(job) : [];
+              const items = job ? evidenceItems(job) : [];
               if (job && lines.length === 0 && group.artifacts.length === 0) return null;
               return (
                 <View key={group.jobId ?? "other"} style={styles.card}>
@@ -294,6 +296,24 @@ export function EvidenceSheet({
                       >
                         {line.text}
                       </Text>
+                    </View>
+                  ))}
+                  {items.map((item) => (
+                    <View key={item.key} style={styles.line}>
+                      <BasisTag basis={item.basis} />
+                      <View style={styles.itemBody}>
+                        <Text style={styles.itemText}>
+                          {`${item.label} — `}
+                          <Text
+                            style={{
+                              color: item.tone === "dim" ? theme.color.textDim : TONE[item.tone],
+                            }}
+                          >
+                            {item.result}
+                          </Text>
+                        </Text>
+                        {item.note ? <Text style={styles.note}>{item.note}</Text> : null}
+                      </View>
                     </View>
                   ))}
                   {job?.evidence?.risks.map((r) => (
@@ -341,6 +361,9 @@ const styles = StyleSheet.create({
   jobTitle: { color: theme.color.text, fontSize: theme.font.body, fontWeight: "600" },
   line: { flexDirection: "row", alignItems: "flex-start", gap: theme.space(2) },
   lineText: { flex: 1, fontSize: theme.font.small + 1, lineHeight: 20 },
+  /** A criterion or check row: no flex, it sits in a column (`itemBody`). */
+  itemBody: { flex: 1, gap: 2 },
+  itemText: { color: theme.color.text, fontSize: theme.font.small + 1, lineHeight: 20 },
   tag: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: theme.radius.pill, marginTop: 1 },
   tagText: { fontSize: theme.font.tiny, fontWeight: "700", textTransform: "uppercase" },
   note: { color: theme.color.textDim, fontSize: theme.font.small },

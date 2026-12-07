@@ -798,8 +798,35 @@ export function planProjects(o: PlayObjectiveRec): string[] {
   return [...new Set(fromJobs.length ? fromJobs : o.projects)].sort();
 }
 
+/** A job's criteria and checks one by one, redacted and capped for the phone. */
+export function evidenceDetail(
+  job: PlayJobRec,
+  criteriaText: ReadonlyMap<string, string> = new Map(),
+): { criteria: wire.PlayCriterionView[]; checks: wire.PlayCheckView[] } {
+  const e = job.evidence;
+  return {
+    criteria: (e?.criteria ?? []).slice(0, 20).map((c) => {
+      const words = c.text ?? criteriaText.get(c.id);
+      return {
+        id: c.id.slice(0, 40),
+        ...(words ? { text: clean(words, 300) } : null),
+        status: c.status.slice(0, 40),
+        ...(c.note ? { note: clean(c.note, 300) } : null),
+      };
+    }),
+    checks: (e?.checks ?? []).slice(0, 20).map((c) => ({
+      name: clean(c.name, 200),
+      ...(c.exitCode !== undefined && Number.isInteger(c.exitCode)
+        ? { exitCode: c.exitCode }
+        : null),
+      observed: c.observed,
+    })),
+  };
+}
+
 export function objectiveView(o: PlayObjectiveRec): wire.PlayObjective {
   const keyOf = new Map(o.jobs.map((j) => [j.key ?? j.jobId, j.jobId]));
+  const criteriaText = new Map((o.acceptanceCriteria ?? []).map((c) => [c.id, c.text]));
   return {
     objectiveId: o.objectiveId,
     title: clean(o.title, 300),
@@ -824,6 +851,7 @@ export function objectiveView(o: PlayObjectiveRec): wire.PlayObjective {
                 ...(counts.branch ? { branch: counts.branch.slice(0, 200) } : null),
                 risks: counts.risks.map((r) => clean(r, 300)),
                 blockers: counts.blockers.map((b) => clean(b, 300)),
+                ...evidenceDetail(j, criteriaText),
               },
             }
           : null),

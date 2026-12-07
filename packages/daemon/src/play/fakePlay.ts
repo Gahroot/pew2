@@ -44,6 +44,8 @@ export interface FakeObjective {
   evidenceHash?: string;
   risks: string[];
   artifacts: Json[];
+  /** The proposal's criteria with their words, as Play keeps them. */
+  acceptanceCriteria?: Json[];
   createdAt: string;
   updatedAt: string;
 }
@@ -550,6 +552,9 @@ export class FakePlay {
       jobs: [],
       risks: [],
       artifacts: [],
+      ...(Array.isArray(proposal.acceptanceCriteria)
+        ? { acceptanceCriteria: proposal.acceptanceCriteria as Json[] }
+        : null),
       createdAt: now,
       updatedAt: now,
     };

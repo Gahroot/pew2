@@ -452,3 +452,50 @@ test("watcher: reconnect resumes from the persisted cursor with no duplicate and
   await new Promise((r) => setTimeout(r, 50));
   expect(updates.length).toBe(before);
 });
+
+test("objectiveView lists each criterion and check, redacted, capped, words from the proposal", async () => {
+  const { objectiveView } = await import("./service.js");
+  const { wire } = await import("@pew2/protocol");
+  const o = readObjective({
+    objectiveId: "po_1",
+    state: "completed",
+    proposal: { acceptanceCriteria: [{ id: "ac1", text: "CSV downloads" }] },
+    jobs: [
+      {
+        jobId: "pj_1",
+        title: "t",
+        project: "/r/web",
+        state: "completed",
+        evidence: {
+          commits: [{ sha: "b".repeat(40), subject: "x" }],
+          checks: [
+            { name: "npm test OPENAI_API_KEY=hunter2", exitCode: 0, observed: true },
+            { name: "manual smoke", observed: false },
+            { name: "odd", exitCode: 1.5, observed: true },
+          ],
+          criteria: [
+            { id: "ac1", status: "claimed_pass", note: "covered by a test. ".repeat(25) },
+            { id: "ac2", text: "Own words", status: "claimed_fail" },
+            ...Array.from({ length: 30 }, (_, i) => ({ id: `z${i}`, status: "unknown" })),
+          ],
+        },
+      },
+    ],
+  })!;
+  const view = objectiveView(o);
+  const e = view.jobs[0]!.evidence!;
+  expect(e.criteria?.length).toBe(20);
+  expect(e.criteria?.[0]).toEqual({
+    id: "ac1",
+    text: "CSV downloads",
+    status: "claimed_pass",
+    note: "covered by a test. ".repeat(25).slice(0, 300),
+  });
+  expect(e.criteria?.[1]).toEqual({ id: "ac2", text: "Own words", status: "claimed_fail" });
+  expect(e.checks?.[0]?.name).not.toContain("hunter2");
+  expect(e.checks?.[0]).toMatchObject({ exitCode: 0, observed: true });
+  expect(e.checks?.[1]).toEqual({ name: "manual smoke", observed: false });
+  expect(e.checks?.[2]).toEqual({ name: "odd", observed: true });
+  // What the daemon builds is what the wire accepts.
+  expect(wire.PlayObjective.safeParse(view).success).toBe(true);
+});

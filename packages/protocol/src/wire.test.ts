@@ -359,3 +359,44 @@ test("desktop.activity is a server frame, and its state is only working or idle"
   const bad = { ...frame, sessions: [{ ...frame.sessions[0], state: "needs_you" }] };
   expect(ServerMessage.safeParse(bad).success).toBe(false);
 });
+
+test("play evidence: per-criterion and per-check lists are optional in both directions", () => {
+  const job = { jobId: "pj_1", title: "t", project: "web", state: "completed" };
+  const frame = (evidence: Record<string, unknown>) => ({
+    t: "play.state",
+    available: true,
+    seq: 1,
+    objectives: [
+      {
+        objectiveId: "po_1",
+        title: "x",
+        state: "completed",
+        stage: "done",
+        jobs: [{ ...job, evidence }],
+      },
+    ],
+  });
+  // An older daemon: counts only.
+  const old = ServerMessage.safeParse(frame({ commits: 1, criteriaTotal: 1 }));
+  expect(old.success).toBe(true);
+  if (old.success && old.data.t === "play.state")
+    expect(old.data.objectives[0]?.jobs[0]?.evidence?.criteria).toBeUndefined();
+  // A newer daemon: the lists ride along.
+  const next = ServerMessage.safeParse(
+    frame({
+      criteria: [{ id: "ac1", text: "CSV downloads", status: "claimed_pass", note: "ok" }],
+      checks: [
+        { name: "npm test", exitCode: 0, observed: true },
+        { name: "smoke", observed: false },
+      ],
+    }),
+  );
+  expect(next.success).toBe(true);
+  if (next.success && next.data.t === "play.state") {
+    expect(next.data.objectives[0]?.jobs[0]?.evidence?.criteria?.[0]?.text).toBe("CSV downloads");
+    expect(next.data.objectives[0]?.jobs[0]?.evidence?.checks?.[1]).toEqual({
+      name: "smoke",
+      observed: false,
+    });
+  }
+});
