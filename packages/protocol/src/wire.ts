@@ -14,8 +14,10 @@
  */
 import { z } from "zod";
 import { VoiceClientMessages, VoiceServerMessages } from "./voice.js";
+import { PlayClientMessages, PlayServerMessages } from "./play.js";
 
 export * from "./voice.js";
+export * from "./play.js";
 
 /**
  * Bump only on breaking envelope changes.
@@ -1569,6 +1571,7 @@ export const ClientMessage = z.discriminatedUnion("t", [
   VoipRegister,
   VoiceForget,
   ...VoiceClientMessages,
+  ...PlayClientMessages,
 ]);
 
 export const ServerMessage = z.discriminatedUnion("t", [
@@ -1601,6 +1604,7 @@ export const ServerMessage = z.discriminatedUnion("t", [
   VoiceToolResult,
   ErrorMessage,
   ...VoiceServerMessages,
+  ...PlayServerMessages,
 ]);
 
 export type QueuedMessage = z.output<typeof QueuedMessage>;
