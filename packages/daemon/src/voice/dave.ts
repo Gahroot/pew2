@@ -13,12 +13,14 @@
  *  - Loopback only. DAVE holds private client and meeting data, so a
  *    non-local `PEW2_DAVE_URL` fails closed rather than being followed. Reads
  *    are GETs; the only POSTs are an allow-list of DAVE's own records
- *    (clean-up, undo, its prepared next action), each behind a spoken yes.
+ *    (clean-up, undo, its prepared next action, meeting-item review), each
+ *    behind a spoken yes; the one exception is `sync_meetings`, which only fetches.
  *  - The model sees summaries, never DAVE's raw JSON: quotes, emails, links and
  *    provenance stay behind, and every string passes `speakable()`.
  *  - Delegation always asks first (a single-use confirm token) and only ever
  *    starts EZ Coder. DAVE itself never launches anything.
  */
+import { MEETING_TOOL_NAMES, MEETING_TOOLS, runMeetingTool } from "./meetingReview.js";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { z } from "zod";
@@ -74,6 +76,9 @@ const POST_PATHS = [
   /^\/api\/triage\/(?:preview|apply|undo)$/,
   /^\/api\/intel\/next\/[a-f0-9]{16}\/act$/,
   /^\/api\/intel\/recommendations\/suggestions\/apply$/,
+  // The meeting review (`meetingReview.ts`): DAVE's own item records, quote-free view.
+  /^\/api\/meetings\/items\/mi-[a-f0-9]{24}\/(?:status|strength)\?caller=pew$/,
+  /^\/api\/meetings\/sync$/,
 ];
 export const davePostAllowed = (path: string): boolean => POST_PATHS.some((re) => re.test(path));
 const CSRF_PATH = "/api/security/csrf";
@@ -730,6 +735,7 @@ export const BACKLOG_TOOL_NAMES = [
   "act_on_backlog",
   "clean_up_backlog",
   "undo_backlog_clean_up",
+  ...MEETING_TOOL_NAMES,
 ] as const;
 
 /**
@@ -867,6 +873,7 @@ export const BACKLOG_TOOLS = [
       required: [],
     },
   },
+  ...MEETING_TOOLS,
 ] as const;
 
 export interface BacklogToolContext {
@@ -920,7 +927,7 @@ async function check(args: Record<string, unknown>, ctx: BacklogToolContext): Pr
     case "overview": {
       const [focus, meetings, briefing] = await Promise.all([
         ctx.client.get("/api/intel/focus", FocusSchema),
-        ctx.client.get("/api/meetings/items", MeetingItemsSchema),
+        ctx.client.get("/api/meetings/items?caller=pew", MeetingItemsSchema),
         ctx.client.get(BRIEFING_PATH, BriefingSchema),
       ]);
       if (!focus.ok) return unavailable(focus.say);
@@ -955,7 +962,7 @@ async function check(args: Record<string, unknown>, ctx: BacklogToolContext): Pr
     case "commitments": {
       const [focus, meetings] = await Promise.all([
         ctx.client.get("/api/intel/focus", FocusSchema),
-        ctx.client.get("/api/meetings/items", MeetingItemsSchema),
+        ctx.client.get("/api/meetings/items?caller=pew", MeetingItemsSchema),
       ]);
       if (!focus.ok && !meetings.ok) return unavailable(meetings.say);
       return good(
@@ -1357,6 +1364,8 @@ export function runBacklogTool(
   if (tool === "act_on_backlog") return act(args, ctx);
   if (tool === "clean_up_backlog") return cleanUp(args, ctx);
   if (tool === "undo_backlog_clean_up") return undoCleanUp(args, ctx);
+  if (tool && (MEETING_TOOL_NAMES as readonly string[]).includes(tool))
+    return runMeetingTool(tool, args, ctx);
   return Promise.resolve(fail(`Unknown tool '${name}'.`));
 }
 
