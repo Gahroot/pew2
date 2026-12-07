@@ -3,7 +3,7 @@
 What changed, in the words of someone running it rather than someone writing it.
 
 One version number ships: the `pew2` binary, tagged in this repository and
-published in [Releases](https://github.com/KenKaiii/pew2/releases). The phone app
+published in [Releases](https://github.com/Gahroot/pew2/releases). The phone app
 carries its own store version, which store rules forbid moving backwards. The
 `protocol` and `relay` packages are internal and now carry none at all — nothing
 installs them separately, and what an app and a daemon must agree on is
@@ -28,7 +28,23 @@ Dates are the day the tag was cut.
   approvals and evidence, with taps to authorize, approve, control and verify.
   Evidence shows what the agent claimed beside what was observed.
 - **Push notices for Play work** when an approval is waiting, a job fails or
-  work is finished; tapping one opens Tasks at that item.
+  work is finished; tapping one opens Tasks at that item. A burst about one
+  piece of work arrives as one notice, at most eight an hour, and the app badge
+  counts what is waiting on you.
+- **Play is started for you.** The daemon finds an EZ Coder that can run Play
+  (6.3.0 or later, or the EZ Coder app's own copy) and starts it when it boots,
+  so work keeps going and notices keep coming with no call open. If EZ Coder is
+  missing or too old, Pew says so in those words.
+- **Pew remembers the work you talk about** for two weeks, across calls and
+  restarts: "the billing one" or "that approval" a day later finds it, and if
+  two things match Pew asks which one rather than guessing.
+- **Meeting review by voice.** Hear the tentative items and the promises DAVE
+  thinks look done, firm one up, mark one done or dropped (a spoken yes each),
+  or fetch new meetings. No meeting quotes ever reach Pew.
+- **Questions from EZ Coder's Play channels** reach you by voice and as cards
+  with option buttons in the app.
+- **Bigger evidence on the phone.** Screenshots, recordings and reports up to
+  25 MB arrive in parts, and preview links open in the browser.
 
 ### Changed
 
