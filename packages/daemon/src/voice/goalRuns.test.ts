@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   canCompleteGoalRun,
   describeGoal,
@@ -140,8 +140,12 @@ const parse = (raw: Record<string, unknown>) => {
 test("the file location matches ezcoder's hashPath and honours EZ_GOALS_BASE", () => {
   expect(goalRunsBase({}, "/home/u")).toBe(join("/home/u", ".ezcoder", "goals", "projects"));
   expect(goalRunsBase({ EZ_GOALS_BASE: "/x" }, "/home/u")).toBe("/x");
-  const hash = createHash("sha256").update("/Users/groot/cliporous").digest("hex").slice(0, 16);
-  expect(goalRunsFile("/b", "/Users/groot/cliporous/")).toBe(`/b/${hash}/goals.json`);
+  // ezcoder hashes the resolved path (a drive letter is prepended on Windows).
+  const hash = createHash("sha256")
+    .update(resolve("/Users/groot/cliporous"))
+    .digest("hex")
+    .slice(0, 16);
+  expect(goalRunsFile("/b", "/Users/groot/cliporous/")).toBe(join("/b", hash, "goals.json"));
 });
 
 test("the real schema parses; unknown prerequisite with instructions is what needs the user, spoken without paths", () => {
