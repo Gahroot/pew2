@@ -61,7 +61,7 @@ import { ProjectDashboard } from "./ui/ProjectDashboard";
 import { useVoiceTasks } from "./ui/useVoiceTasks";
 import { usePlayWork } from "./ui/usePlayWork";
 import { EvidenceSheet } from "./ui/EvidenceSheet";
-import { playAttention } from "./voice/playStore";
+import { playAttention, resolvePlayLink } from "./voice/playStore";
 import { isRepeatLink, parseVoiceLink } from "./voice/deepLink";
 import { summarize } from "./voice/taskBoard";
 import { clearVoiceCursor } from "./preferences";
@@ -110,7 +110,7 @@ const NOOP = () => {};
 const HOME_OFFLINE_WAIT_MS = 8000;
 
 export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => void }) {
-  const { choice, setChoice, voiceRequest, setVoiceRequest, pushExpected, announceTurn } = useTurnBanners();
+  const { choice, setChoice, voiceRequest, setVoiceRequest, playRequest, setPlayRequest, pushExpected, announceTurn } = useTurnBanners();
   // useVoice needs the daemon's `post`, and the daemon needs voice's frame
   // listener; a ref breaks the cycle without re-creating either.
   const voiceFrame = useRef<(message: unknown) => void>(() => {});
@@ -156,6 +156,18 @@ export function Pew2({ pairing, onUnpair }: { pairing: Pairing; onUnpair: () => 
   const [workFocusId, setWorkFocusId] = useState<string | undefined>(undefined);
   /** The objective whose evidence is open, and what Pew asked to show first. */
   const [evidence, setEvidence] = useState<{ objectiveId: string; highlight?: string[] } | undefined>(undefined);
+  // A tapped Play push opens Tasks at its Work item; an approval alone waits
+  // for the snapshot that says whose it is.
+  const openTasks = tasks.open;
+  const playStore = work.view.store;
+  useEffect(() => {
+    if (!playRequest) return;
+    openTasks();
+    const link = resolvePlayLink(playStore, playRequest);
+    if (!link.settled) return;
+    setPlayRequest(undefined);
+    setWorkFocusId(link.focusId);
+  }, [playRequest, playStore, openTasks, setPlayRequest]);
   // `show_evidence` on a call: put that evidence in front of the user, once per request.
   const shownEvidence = useRef(0);
   const showRequest = work.view.store.show;

@@ -21,6 +21,7 @@
  * in `notificationPolicy.ts`, which stays importable by `bun test`.
  */
 import { voicePushRequest } from "../voiceCall";
+import { playPushRequest } from "../voice/playStore";
 import { Platform } from "react-native";
 import * as Notifications from "expo-notifications";
 import type { NoticeKind } from "@pew2/protocol";
@@ -380,6 +381,26 @@ export function onVoiceRequest(act: (request: { focus?: string }) => void): () =
     const request = voicePushRequest(response.notification.request.content.data);
     if (!request) return;
     const key = `voice:${response.notification.request.identifier}`;
+    if (handled.has(key)) return;
+    handled.add(key);
+    act(request);
+  };
+  once(Notifications.getLastNotificationResponse());
+  const subscription = Notifications.addNotificationResponseReceivedListener(once);
+  return () => subscription.remove();
+}
+
+/**
+ * Report a tapped EZ Coder Play push (`{play:true, objectiveId?, approvalId?}`):
+ * it leads to the Work item on the Tasks screen, not a conversation. Same
+ * launch-response and dedup rules as `onVoiceRequest`.
+ */
+export function onPlayRequest(act: (request: { objectiveId?: string; approvalId?: string }) => void): () => void {
+  const once = (response: Notifications.NotificationResponse | null) => {
+    if (!response) return;
+    const request = playPushRequest(response.notification.request.content.data);
+    if (!request) return;
+    const key = `play:${response.notification.request.identifier}`;
     if (handled.has(key)) return;
     handled.add(key);
     act(request);

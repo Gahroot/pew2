@@ -19,6 +19,7 @@ import {
   reducePlay,
   refusalText,
   reportText,
+  resolvePlayLink,
   showWork,
   stageOf,
   tapKey,
@@ -409,4 +410,20 @@ test("artifacts group by their job; ones without a known job go last", () => {
     ["pj_1", ["a1"]],
     [undefined, ["a2"]],
   ]);
+});
+
+test("a push waits for the snapshot only when it names just an approval", () => {
+  expect(resolvePlayLink(emptyPlayStore, { objectiveId: "po_1" })).toEqual({
+    settled: true,
+    focusId: "po_1",
+  });
+  expect(resolvePlayLink(emptyPlayStore, { approvalId: "pa_9" })).toEqual({ settled: false });
+  expect(resolvePlayLink(emptyPlayStore, {})).toEqual({ settled: true });
+  const s = reducePlay(
+    emptyPlayStore,
+    state({ approvals: [approval({ approvalId: "pa_9", objectiveId: "po_7" })] }),
+  );
+  expect(resolvePlayLink(s, { approvalId: "pa_9" })).toEqual({ settled: true, focusId: "po_7" });
+  // Already answered elsewhere: open Work, nothing to focus.
+  expect(resolvePlayLink(s, { approvalId: "pa_gone" })).toEqual({ settled: true });
 });

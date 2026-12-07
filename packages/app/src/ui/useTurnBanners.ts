@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type { TurnFinished } from "../useDaemon";
 import { finishedNotice } from "../notificationPolicy";
-import { notify, onNotificationChoice, onVoiceRequest, type NotificationChoice } from "./notifier";
+import { notify, onNotificationChoice, onPlayRequest, onVoiceRequest, type NotificationChoice } from "./notifier";
 
 export function useTurnBanners() {
   // Whether the app is the thing on screen. A ref, not state: it is read when a
@@ -28,6 +28,9 @@ export function useTurnBanners() {
   // A tapped "pew2 needs you" push: open into a call (focus optional).
   const [voiceRequest, setVoiceRequest] = useState<{ focus?: string } | undefined>(undefined);
   useEffect(() => onVoiceRequest(setVoiceRequest), []);
+  // A tapped EZ Coder Play push: open the Tasks screen at that Work item.
+  const [playRequest, setPlayRequest] = useState<{ objectiveId?: string; approvalId?: string } | undefined>(undefined);
+  useEffect(() => onPlayRequest(setPlayRequest), []);
 
   // Whether the daemon has somewhere to push.
   //
@@ -55,5 +58,5 @@ export function useTurnBanners() {
     if (notice) void notify(notice);
   }, []);
 
-  return { choice, setChoice, voiceRequest, setVoiceRequest, pushExpected, announceTurn };
+  return { choice, setChoice, voiceRequest, setVoiceRequest, playRequest, setPlayRequest, pushExpected, announceTurn };
 }

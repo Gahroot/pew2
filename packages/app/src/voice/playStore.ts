@@ -739,3 +739,18 @@ export function focusObjective(
   if (request.approvalId) return store.approvals[request.approvalId]?.objectiveId;
   return undefined;
 }
+
+/**
+ * Where a tapped Play push lands, given what the phone holds now. An approval
+ * alone can only be placed once a snapshot says whose it is, so until the
+ * daemon has spoken Play the link waits (`settled: false`); the Tasks screen
+ * opens either way.
+ */
+export function resolvePlayLink(
+  store: PlayStore,
+  request: { objectiveId?: string; approvalId?: string },
+): { settled: boolean; focusId?: string } {
+  const focusId = focusObjective(store, request);
+  if (focusId !== undefined) return { settled: true, focusId };
+  return { settled: store.known || request.approvalId === undefined };
+}
