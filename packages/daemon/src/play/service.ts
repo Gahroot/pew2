@@ -19,7 +19,7 @@
  * they cannot start or widen work. Risky approve, scope, start, cancel,
  * resume, retry, verify and messages to a captain all do.
  */
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { wire } from "@pew2/protocol";
 import { redactSecrets, speakable } from "../voice/safety.js";
 import { ConfirmationTokens } from "../voice/safety.js";
@@ -28,11 +28,12 @@ import { sha256Hex } from "./canonical.js";
 import {
   fail,
   PlayClient,
+  PROBLEM_SAY,
   playConfig,
-  spawnPlayService,
   type PlayFailure,
   type PlayResult,
 } from "./client.js";
+import { launcherStart, realLauncherDeps } from "./launcher.js";
 import { mintGrant, type Grant, type GrantKind, type GrantVia } from "./grants.js";
 import { PlayWatcher, type PlayUpdate } from "./sync.js";
 import {
@@ -88,6 +89,9 @@ export interface PlayOpsDeps {
   now?: () => number;
   watcher?: { minRetryMs?: number; maxRetryMs?: number };
 }
+
+/** How long an operator's request waits for Play to come up before hearing "starting it". */
+const CALL_WAIT_MS = 5_000;
 
 // ---- subjects for spoken confirmation ----------------------------------------
 
@@ -175,6 +179,7 @@ export class PlayOps {
   readonly watcher: PlayWatcher;
   readonly confirm: ConfirmationTokens;
   private readonly now: () => number;
+  private autostart = false;
 
   constructor(private readonly deps: PlayOpsDeps) {
     this.client = deps.client;
@@ -186,6 +191,7 @@ export class PlayOps {
       auth: deps.auth,
       onUpdate: (u) => this.onUpdate(u),
       onSnapshot: () => this.deps.emit?.(this.stateMessage()),
+      autostart: () => this.autostart,
       ...deps.watcher,
     });
   }
@@ -203,7 +209,12 @@ export class PlayOps {
     const client = new PlayClient({
       serviceFile: config.serviceFile,
       keyFile: join(opts.dataDir, "play-operator.json"),
-      startService: spawnPlayService(config.ezcoder, opts.env),
+      startService: launcherStart(
+        realLauncherDeps(opts.env, dirname(config.serviceFile), config.minVersion),
+        (line) => console.log(line),
+      ),
+      minVersion: config.minVersion,
+      callWaitMs: CALL_WAIT_MS,
     });
     const auth = await AuthStore.open(join(opts.dataDir, "play-auth.json"));
     return new PlayOps({
@@ -217,6 +228,24 @@ export class PlayOps {
 
   start(): void {
     this.watcher.start();
+  }
+
+  /**
+   * Keep Play running: start it now if it isn't (in the background, with the
+   * client's backoff) and again whenever the stream finds it gone. Only the
+   * running daemon calls this (`server.ts`), so a Daemon built in a test
+   * never launches EZ Coder.
+   */
+  keepRunning(): void {
+    if (this.autostart) return;
+    this.autostart = true;
+    this.client.ensureRunning();
+  }
+
+  /** Why Play can't be reached right now, in words for the operator; undefined when it can. */
+  availability(): string | undefined {
+    const p = this.client.problem;
+    return p ? PROBLEM_SAY[p] : undefined;
   }
 
   async stop(): Promise<void> {

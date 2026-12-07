@@ -997,7 +997,10 @@ export class Daemon extends DaemonConnectSession {
       )
       .then((service) => {
         if (this.voiceStopped) service.dispose();
-        else service.play?.start();
+        else {
+          service.play?.start();
+          if (this.playKeepRunning) service.play?.keepRunning();
+        }
         this.voiceReady = service;
         return service;
       });
@@ -1005,9 +1008,9 @@ export class Daemon extends DaemonConnectSession {
   }
 
   /**
-   * EZ Coder Play (`PEW2_PLAY=off` turns it off). Following its events is
-   * passive: the daemon never starts the Play service by itself, only when
-   * the operator asks for Play work. Never fails voice: Play just is absent.
+   * EZ Coder Play (`PEW2_PLAY=off` turns it off). The running daemon keeps
+   * the service up (`startPlayService`); a test-built one only follows it.
+   * Never fails voice: Play just is absent.
    */
   private async startPlay(): Promise<PlayOps | undefined> {
     try {
@@ -1024,6 +1027,22 @@ export class Daemon extends DaemonConnectSession {
       console.error("[play] could not start:", error);
       return undefined;
     }
+  }
+
+  private playKeepRunning = false;
+
+  /**
+   * Keep EZ Coder Play running and its event stream open from daemon start,
+   * so approvals and failures reach the phone without anyone speaking first.
+   * Called from `server.ts` only, never from `attach()`, so a Daemon built in
+   * a test never launches EZ Coder. Non-blocking; the client's backoff bounds
+   * the attempts.
+   */
+  startPlayService() {
+    if (this.playKeepRunning) return;
+    this.playKeepRunning = true;
+    this.voiceReady?.play?.keepRunning();
+    if (!this.voiceReady) this.startVoice();
   }
 
   private startVoice() {

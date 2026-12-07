@@ -44,6 +44,11 @@ export interface PlayWatcherOptions {
   minRetryMs?: number;
   maxRetryMs?: number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /**
+   * Whether to bring Play up when it can't be reached (the running daemon,
+   * never a test-built one). The client's backoff bounds the attempts.
+   */
+  autostart?: () => boolean;
 }
 
 const sleepFor = (ms: number, signal: AbortSignal) =>
@@ -160,6 +165,14 @@ export class PlayWatcher {
         await this.chain;
       }
       if (signal.aborted) break;
+      // Unreachable or dropped (Play stopped or restarted): start it again,
+      // and while a start is under way look again soon, so pushes resume
+      // without anyone having to speak.
+      if (!ok && this.options.autostart?.()) this.options.client.ensureRunning();
+      if (!ok && this.options.client.isStarting) {
+        await sleep(min, signal);
+        continue;
+      }
       await sleep(wait, signal);
       wait = Math.min(wait * 2, max);
     }

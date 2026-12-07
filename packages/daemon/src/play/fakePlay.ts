@@ -105,6 +105,8 @@ export class FakePlay {
   autoPlan = true;
   /** Answer health with 503 (an unhealthy service). */
   unhealthy = false;
+  /** What health reports as the version. */
+  healthVersion = "fake";
   private readonly streams = new Set<ServerResponse>();
   private server?: Server;
   now: () => number = Date.now;
@@ -368,7 +370,7 @@ export class FakePlay {
     if (req.method === "GET" && resource === "health") {
       return this.unhealthy
         ? send(503, { error: "starting" })
-        : send(200, { version: "fake", schemaVersion: 1, leaseHolder: true });
+        : send(200, { version: this.healthVersion, schemaVersion: 1, leaseHolder: true });
     }
     if (req.method === "POST" && resource === "pair") {
       if (this.key && body?.rotate !== true) return send(409, { error: "already_paired" });

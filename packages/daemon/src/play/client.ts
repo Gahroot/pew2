@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { writeFileAtomic } from "../atomic-file.js";
 import { decodeKey, type Grant } from "./grants.js";
+import { compareVersions, MIN_PLAY_VERSION } from "./launcher.js";
 
 export interface ServiceInfo {
   port: number;
@@ -64,6 +65,16 @@ const SAY: Record<PlayReason, string> = {
   error: "EZ Coder Play answered with an error.",
 };
 
+/** Why Play can't be reached, in the operator's terms. */
+export type PlayProblem = "not_installed" | "outdated" | "starting" | "down";
+
+export const PROBLEM_SAY: Record<PlayProblem, string> = {
+  not_installed: "EZ Coder isn't installed on the computer, so Play can't run.",
+  outdated: "EZ Coder needs updating to use Play.",
+  starting: "Play isn't running — starting it. Ask me again in a moment.",
+  down: SAY.unavailable,
+};
+
 export const fail = (reason: PlayReason, say = SAY[reason], status?: number): PlayFailure => ({
   ok: false,
   reason,
@@ -86,18 +97,29 @@ export interface PlayClientOptions {
   /** Where the grant key lives: `<dataDir>/play-operator.json`, 0600. */
   keyFile: string;
   fetchImpl?: typeof fetch;
-  /** Start the service; defaults to spawning `ezcoder play-service start --detach`. Absent start: never spawn. */
-  startService?: (() => Promise<void>) | null;
+  /**
+   * Start the service (`launcherStart`: `ezcoder play-service start --detach`
+   * or the desktop app's bundled runtime). It may answer why nothing can be
+   * started. Absent: never spawn.
+   */
+  startService?:
+    (() => Promise<void | { ok: false; problem: "not_installed" | "outdated" } | undefined>) | null;
+  /** The oldest Play a health check accepts (`MIN_PLAY_VERSION`). */
+  minVersion?: string;
   now?: () => number;
   /** Test hook: wait between polls while the service starts. */
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
+  /** How long an operator request waits for a starting service (default: the whole start). */
+  callWaitMs?: number;
 }
 
 export interface PlayConfig {
   off: boolean;
   serviceFile: string;
   ezcoder: string;
+  /** `MIN_PLAY_VERSION`, or `PEW2_PLAY_MIN_VERSION` for a pre-release EZ Coder build (e2e). */
+  minVersion: string;
 }
 
 /** `PEW2_PLAY=off` turns Play off; `PEW2_PLAY_SERVICE_FILE`/`PEW2_EZCODER_BIN` point elsewhere (tests, e2e). */
@@ -109,6 +131,9 @@ export function playConfig(env: NodeJS.ProcessEnv, home = homedir()): PlayConfig
       env.PEW2_PLAY_SERVICE_FILE?.trim() ||
       join(env.EZ_PLAY_HOME?.trim() || join(home, ".ezcoder", "play"), "service.json"),
     ezcoder: env.PEW2_EZCODER_BIN?.trim() || "ezcoder",
+    minVersion: /^\d+\.\d+\.\d+$/.test(env.PEW2_PLAY_MIN_VERSION?.trim() ?? "")
+      ? env.PEW2_PLAY_MIN_VERSION!.trim()
+      : MIN_PLAY_VERSION,
   };
 }
 
@@ -149,6 +174,10 @@ export class PlayClient {
   private lastStart = 0;
   private backoff = START_BACKOFF_MS;
   private pairing?: Promise<PlayResult<Uint8Array>>;
+  /** Why the last attempt to reach Play failed; undefined once it answered. */
+  problem?: PlayProblem;
+  /** The version the healthy service reported. */
+  version?: string;
 
   constructor(private readonly options: PlayClientOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -184,54 +213,129 @@ export class PlayClient {
     }
   }
 
-  private async healthy(info: ServiceInfo): Promise<boolean> {
+  /**
+   * `GET /play/v1/health`: up, down, or up but older than this Pew needs. A
+   * version that isn't a dotted number (a fake in tests) is not judged.
+   */
+  private async health(info: ServiceInfo): Promise<"ok" | "outdated" | "down"> {
     const r = await this.raw(info, "GET", "/play/v1/health", undefined, 2_000);
-    if (!r.ok) return false;
-    await r.response.body?.cancel().catch(() => undefined);
-    return r.response.ok;
+    if (!r.ok) return "down";
+    if (!r.response.ok) {
+      await r.response.body?.cancel().catch(() => undefined);
+      return "down";
+    }
+    const body = (await readJson(r.response, 64 * 1024)) as { version?: unknown } | undefined;
+    const version = typeof body?.version === "string" ? body.version.slice(0, 40) : undefined;
+    this.version = version;
+    if (
+      version &&
+      /^\d+\.\d+\.\d+/.test(version) &&
+      compareVersions(version, this.options.minVersion ?? MIN_PLAY_VERSION) < 0
+    )
+      return "outdated";
+    return "ok";
+  }
+
+  private unavailable(problem: PlayProblem): PlayFailure {
+    this.problem = problem;
+    return fail("unavailable", PROBLEM_SAY[problem]);
+  }
+
+  /** A start is under way (operators hear "starting it", not "not running"). */
+  get isStarting(): boolean {
+    return this.starting !== undefined;
   }
 
   /**
    * A healthy service, starting it once if needed. A start is attempted at
    * most once per backoff window (30 s, doubling to 10 min), and concurrent
-   * callers share it.
+   * callers share it. `waitMs` bounds how long this caller waits for a start
+   * (a voice tool should not hold a call for the whole launch); the start
+   * itself carries on, and the answer is then "starting it".
    */
-  async connection(start = true): Promise<PlayResult<ServiceInfo>> {
+  async connection(start = true, waitMs?: number): Promise<PlayResult<ServiceInfo>> {
     const info = await this.serviceInfo();
-    if (info && (await this.healthy(info))) {
+    const state = info ? await this.health(info) : "down";
+    if (info && state === "ok") {
       this.backoff = START_BACKOFF_MS;
+      this.problem = undefined;
       return { ok: true, value: info };
     }
+    // Running but too old: starting another would only fight it for the lease.
+    if (state === "outdated") return this.unavailable("outdated");
     const spawnIt = this.options.startService ?? undefined;
-    if (!start || !spawnIt) return fail("unavailable");
+    if (!start || !spawnIt) {
+      if (this.starting) return this.unavailable("starting");
+      return this.unavailable(
+        this.problem === "not_installed" || this.problem === "outdated" ? this.problem : "down",
+      );
+    }
     if (!this.starting) {
       if (this.now() - this.lastStart < this.backoff && this.lastStart > 0)
-        return fail("unavailable");
+        return this.unavailable(
+          this.problem === "not_installed" || this.problem === "outdated" ? this.problem : "down",
+        );
       this.lastStart = this.now();
+      this.problem = "starting";
       this.starting = (async () => {
         try {
-          await spawnIt();
+          const outcome = await spawnIt().catch(() => undefined);
+          if (outcome && outcome.ok === false) {
+            this.problem = outcome.problem;
+            this.backoff = Math.min(this.backoff * 2, START_BACKOFF_MAX_MS);
+            return;
+          }
           const deadline = this.now() + START_WAIT_MS;
           while (this.now() < deadline) {
             const next = await this.serviceInfo();
-            if (next && (await this.healthy(next))) {
+            if (next && (await this.health(next)) === "ok") {
               // A start that worked leaves no backoff: if it dies later, start it again.
               this.backoff = START_BACKOFF_MS;
               this.lastStart = 0;
+              this.problem = undefined;
               return;
             }
             await this.sleep(500);
           }
+          this.problem = "down";
           this.backoff = Math.min(this.backoff * 2, START_BACKOFF_MAX_MS);
         } finally {
           this.starting = undefined;
         }
       })();
     }
-    await this.starting;
+    const starting = this.starting;
+    if (waitMs === undefined) await starting;
+    else {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = await Promise.race([
+        starting.then(() => false),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(true), waitMs);
+          timer.unref?.();
+        }),
+      ]);
+      clearTimeout(timer);
+      if (late) return this.unavailable("starting");
+    }
     const after = await this.serviceInfo();
-    if (after && (await this.healthy(after))) return { ok: true, value: after };
-    return fail("unavailable");
+    if (after && (await this.health(after)) === "ok") {
+      this.problem = undefined;
+      return { ok: true, value: after };
+    }
+    if (this.isStarting) return this.unavailable("starting");
+    return this.unavailable(
+      this.problem === "not_installed" || this.problem === "outdated" ? this.problem : "down",
+    );
+  }
+
+  /**
+   * Bring Play up in the background (daemon start, a dropped stream). Never
+   * throws and never blocks the caller; the backoff applies.
+   */
+  ensureRunning(): void {
+    if (this.starting) return;
+    void this.connection(true).catch(() => undefined);
   }
 
   // ---- pairing ---------------------------------------------------------------
@@ -323,9 +427,9 @@ export class PlayClient {
     method: "GET" | "POST",
     path: string,
     body?: unknown,
-    opts: { start?: boolean } = {},
+    opts: { start?: boolean; waitMs?: number } = {},
   ): Promise<PlayResult<unknown> & { status?: number }> {
-    const conn = await this.connection(opts.start ?? true);
+    const conn = await this.connection(opts.start ?? true, opts.waitMs ?? this.options.callWaitMs);
     if (!conn.ok) return conn;
     const text = body === undefined ? undefined : JSON.stringify(body);
     if (text !== undefined && Buffer.byteLength(text) > MAX_REQUEST_BYTES)

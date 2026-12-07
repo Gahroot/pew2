@@ -197,6 +197,9 @@ for (const error of errors) console.error(error.message);
 // directory. Started here, after providers load, and never from `attach()`, so
 // tests that build a Daemon never touch the real home directory.
 daemon.startDesktopActivity();
+// EZ Coder Play: started once here (in the background, with backoff) and kept
+// running, so its approvals and failures are pushed without a call open.
+daemon.startPlayService();
 
 /** Send one sealed message to one client. */
 function send(ws: ServerWebSocket<unknown>, message: unknown) {

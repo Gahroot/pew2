@@ -93,6 +93,9 @@ async function setup() {
     serviceFile: config.serviceFile,
     keyFile: join(dataDir, "play-operator.json"),
     startService: env.PEW2_E2E_START === "1" ? spawnPlayService(config.ezcoder, env) : null,
+    // The harness drives a development EZ Coder build, which may predate the
+    // release version Pew requires; PEW2_PLAY_MIN_VERSION still applies when set.
+    minVersion: env.PEW2_PLAY_MIN_VERSION ? config.minVersion : "0.0.0",
   });
   const auth = await AuthStore.open(join(dataDir, "play-auth.json"));
   const ops = new PlayOps({ client, auth });
