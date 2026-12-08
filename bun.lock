@@ -78,7 +78,7 @@
     },
     "packages/daemon": {
       "name": "@pew2/daemon",
-      "version": "0.10.1",
+      "version": "0.10.2",
       "bin": {
         "pew2": "./src/cli/index.ts",
       },

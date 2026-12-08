@@ -11,6 +11,20 @@ installs them separately, and what an app and a daemon must agree on is
 
 Dates are the day the tag was cut.
 
+## 0.10.2 — 2026-12-08
+
+### Fixed
+
+- **Ring me now covers EZ Coder Play and goals.** A Play approval, a scope
+  request, a question from a Play channel, a plan waiting for your go-ahead, or
+  a goal Pew started that stops for you now rings you like a chat does, under
+  the same Ring me settings. When it rings, the ordinary push for the same
+  thing is skipped, so you get one alert, not two. Answering still needs your
+  spoken yes.
+- **The relay this fork ships rings this fork's app.** It was set up for the
+  upstream app, so calls could never reach `com.prestyj.pew2`; the Apple key is
+  now a secret set per deployment.
+
 ## 0.10.1 — 2026-12-08
 
 ### Fixed
