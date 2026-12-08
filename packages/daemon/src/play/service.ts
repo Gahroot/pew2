@@ -23,6 +23,7 @@ import { dirname, join } from "node:path";
 import { wire } from "@pew2/protocol";
 import { redactSecrets, speakable } from "../voice/safety.js";
 import { ConfirmationTokens } from "../voice/safety.js";
+import type { ExternalWaiting } from "../voice/inbox.js";
 import { AuthStore } from "./authStore.js";
 import { canonicalJson, sha256Hex } from "./canonical.js";
 import {
@@ -895,6 +896,49 @@ export class PlayOps {
   /** Open channel questions for `list_waiting`; risky steps say to answer them as approvals. */
   waitingQuestions(): Record<string, unknown>[] {
     return this.watcher.openRequests().slice(0, 20).map(questionItem);
+  }
+
+  /**
+   * What waits on the operator, for the voice inbox (ringing and the call's
+   * briefing): pending approvals and scope requests, open plain questions (a
+   * risky step arrives as an approval) and plans awaiting their go-ahead. From
+   * the last snapshot, synchronously; `buildExternalInbox` makes it speakable.
+   */
+  inboxWaiting(): ExternalWaiting[] {
+    const objectives = this.watcher.objectiveList();
+    const titles = new Map(objectives.map((o) => [o.objectiveId, o.title]));
+    const approvals = this.watcher.pendingApprovals().map((a): ExternalWaiting => {
+      const work = a.objectiveId ? titles.get(a.objectiveId) : undefined;
+      return {
+        origin: "play",
+        kind: a.kind === "scope" ? "scope" : "approval",
+        ref: a.approvalId,
+        ...(a.project ? { project: base(a.project) } : null),
+        ...(work ? { work } : null),
+        what: `${clean(a.action.summary, 200)}${a.blocksDelivery ? " (blocks delivery)" : ""}`,
+      };
+    });
+    const questions = this.watcher
+      .openRequests()
+      .filter((q) => !q.riskyStep)
+      .map((q): ExternalWaiting => ({
+        origin: "play",
+        kind: "question",
+        ref: q.requestId,
+        ...(q.project ? { project: base(q.project) } : null),
+        what: clean(q.question, 200),
+      }));
+    const plans = objectives
+      .filter((o) => o.state === "awaiting_approval" && !o.paused)
+      .map((o): ExternalWaiting => ({
+        origin: "play",
+        kind: "plan",
+        ref: o.objectiveId,
+        ...(o.projects[0] ? { project: base(o.projects[0]) } : null),
+        work: clean(o.title, 120),
+        what: "a plan waits for your go-ahead",
+      }));
+    return [...approvals, ...questions, ...plans].slice(0, 30);
   }
 
   /** For the opening check-in: approvals and questions waiting, and work finished but not verified. */

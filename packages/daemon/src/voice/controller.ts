@@ -9,7 +9,16 @@ import { wire } from "@pew2/protocol";
 import { writeFileAtomic } from "../atomic-file.js";
 import { resolveCredential, type FetchLike, type VoicePaths } from "./credentials.js";
 import { BoardThrottle, buildBoard, mark, newMemory, type BoardLine, type BoardMemory, type BoardSource } from "./board.js";
-import { buildInbox, inboxSignature, ringWho, summariseInbox, type InboxSource } from "./inbox.js";
+import {
+  buildExternalInbox,
+  buildInbox,
+  inboxSignature,
+  ringWho,
+  summariseInbox,
+  type ExternalWaiting,
+  type InboxSource,
+  type RingItem,
+} from "./inbox.js";
 import { DeviceLogin } from "./login.js";
 import { turnNote } from "./notes.js";
 import { CALLBACK_ANSWER_MS, MEMORY_ACTIONS, callbackLines } from "./memory.js";
@@ -20,6 +29,12 @@ import type { VoiceRingPush } from "../push.js";
 
 export interface VoiceHost {
   inboxSources(): InboxSource[];
+  /**
+   * What waits on the user outside the live sessions: EZ Coder Play work and
+   * paused voice-task goals. They ring and brief a call like session items but
+   * never go to the app in `voice.inbox` (its cards are session-only). Absent: none.
+   */
+  externalItems?(): ExternalWaiting[];
   /** To every connected client. */
   broadcast(message: unknown): void;
   ring(push: VoiceRingPush): void;
@@ -66,6 +81,12 @@ export class VoiceController {
   private readonly firstSeen = new Map<string, number>();
   private items: wire.VoiceInboxItem[] = [];
   private signature = "";
+  /** External items (`VoiceHost.externalItems`): their own first-seen map and signature. */
+  private readonly externalSeen = new Map<string, number>();
+  private external: RingItem[] = [];
+  private externalSignature = "";
+  /** Items a ring went out about, while they wait: a Play push about them would be a second alert. */
+  private readonly rung = new Set<string>();
   private state = policy.initialState();
   private prefs: policy.Prefs = policy.withDefaults(undefined);
   private timer?: { cancel(): void };
@@ -187,14 +208,47 @@ export class VoiceController {
     if (this.armed.has(sessionId)) this.arm(sessionId, false);
   }
 
+  /**
+   * Everything that may ring and that a call is briefed on: the sessions'
+   * items and the external ones, oldest first.
+   */
+  private get allItems(): RingItem[] {
+    if (this.external.length === 0) return this.items;
+    return [...this.items, ...this.external].sort((a, b) => a.since - b.since || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
+  /** What may ring under the current scope: every item, or only armed chats' (Play work is no chat). */
+  private ringableItems(): RingItem[] {
+    const all = this.allItems;
+    return this.prefs.ringScope === "all" ? all : all.filter((item) => this.armed.has(item.sessionId));
+  }
+
+  /**
+   * Whether a ring stands in for a banner about inbox item `id`: it rang
+   * already, or it is ringable, not yet covered, and a ring will come within
+   * the batch window. EZ Coder Play's notifier asks before pushing, so an item
+   * that rings is one alert, not two.
+   */
+  ringCarries(id: string): boolean {
+    if (!this.ringableItems().some((item) => item.id === id)) return false;
+    if (this.rung.has(id)) return true;
+    return !this.state.covered.includes(id) && policy.ringsPromptly(this.state, this.now(), this.prefs);
+  }
+
   /** Recompute the inbox; broadcast and re-run the policy only when it changed. */
   inboxChanged(): void {
     const items = buildInbox(this.host.inboxSources(), this.firstSeen, this.now());
     const signature = inboxSignature(items);
     this.items = items;
-    if (signature === this.signature) return;
+    const external = buildExternalInbox(this.host.externalItems?.() ?? [], this.externalSeen, this.now());
+    const externalSignature = inboxSignature(external);
+    this.external = external;
+    const sessionsChanged = signature !== this.signature;
+    if (!sessionsChanged && externalSignature === this.externalSignature) return;
     this.signature = signature;
-    this.host.broadcast({ t: "voice.inbox", items } satisfies wire.VoiceInbox);
+    this.externalSignature = externalSignature;
+    // The app hears about session items only: its cards and answers are session-only.
+    if (sessionsChanged) this.host.broadcast({ t: "voice.inbox", items } satisfies wire.VoiceInbox);
     this.schedule();
   }
 
@@ -238,7 +292,7 @@ export class VoiceController {
     const ringingNow = (prefs: policy.Prefs) => prefs.mode === "onthego" && !policy.ringExpired(prefs, this.now());
     const widened = next.ringScope === "all" && this.prefs.ringScope !== "all";
     if ((ringingNow(next) && !ringingNow(this.prefs)) || widened) {
-      this.state = policy.markSeen(this.state, this.items.map((item) => item.id));
+      this.state = policy.markSeen(this.state, this.allItems.map((item) => item.id));
     }
     this.prefs = next;
     await mkdir(dirname(this.options.paths.voicePrefs), { recursive: true, mode: 0o700 });
@@ -266,6 +320,7 @@ export class VoiceController {
     const found = await resolveCredential(this.options.paths, { now: this.now(), fetchImpl: this.fetchImpl });
     if (!found.ok) return { t: "voice.session", requestId, ok: false, error: found.reason };
     const items = this.items;
+    const briefed = this.allItems;
     const known = context && statuses.some((status) => status.sessionId === context) ? context : undefined;
     const callback = this.callbackRungAt !== undefined && this.now() - this.callbackRungAt <= CALLBACK_ANSWER_MS && this.callbackAskedAt !== undefined
       ? { askedAt: this.callbackAskedAt }
@@ -288,7 +343,7 @@ export class VoiceController {
     const callId = `call_${this.now().toString(36)}_${++this.callCounter}`;
     const extra = tasks ? await tasks(callId).catch(() => undefined) : undefined;
     const config = buildSessionConfig(
-      buildInstructions(items, statuses, focus, this.now(), known, projects, place, remembered, extra?.instructions),
+      buildInstructions(briefed, statuses, focus, this.now(), known, projects, place, remembered, extra?.instructions),
       extra?.tools,
     );
     const minted = await mintClientSecret(found.credential.token, config, this.fetchImpl);
@@ -300,7 +355,7 @@ export class VoiceController {
       if (oldest === undefined) break;
       this.calls.delete(oldest);
     }
-    this.state = policy.callStarted(this.state, this.now(), items);
+    this.state = policy.callStarted(this.state, this.now(), briefed);
     this.schedule();
     this.openBoard(callId, items.find((item) => item.id === focus)?.sessionId ?? known, known);
     return {
@@ -552,13 +607,15 @@ export class VoiceController {
       return;
     }
     if (changed) void this.broadcastStatus();
-    const ringable =
-      this.prefs.ringScope === "all" ? this.items : this.items.filter((item) => this.armed.has(item.sessionId));
+    const ringable = this.ringableItems();
+    const present = new Set(this.allItems.map((item) => item.id));
+    for (const id of this.rung) if (!present.has(id)) this.rung.delete(id);
     const decision = policy.tick(this.state, now, ringable, this.prefs);
     this.state = decision.state;
     if (decision.ring) {
       const first = ringable.find((item) => item.id === decision.ring?.itemIds[0]);
       const who = ringWho(ringable);
+      for (const id of decision.ring.itemIds) this.rung.add(id);
       const callback = decision.ring.reason === "callback";
       if (callback) this.callbackRungAt = now;
       const body = callback

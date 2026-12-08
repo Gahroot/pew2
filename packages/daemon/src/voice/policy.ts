@@ -322,3 +322,20 @@ export function tick(
         );
   return { state, ...(wakeAt !== undefined ? { wakeAt } : {}) };
 }
+
+/**
+ * Whether a fresh item arriving now would ring within the batch window:
+ * ringing on and unexpired, no call on, not quiet hours, not snoozed, not
+ * capped and not cooling down. The controller uses it to let a ring stand in
+ * for a banner (EZ Coder Play's pushes) only when that ring will really come.
+ */
+export function ringsPromptly(input: PolicyState, now: number, prefsIn: Partial<wire.VoicePrefsValues> | undefined): boolean {
+  const prefs = withDefaults(prefsIn);
+  if (prefs.mode !== "onthego" || ringExpired(prefs, now)) return false;
+  if (callActive(input, now)) return false;
+  if (inQuietHours(prefs.quietHours, now)) return false;
+  if (input.snoozeUntil !== undefined && now < input.snoozeUntil) return false;
+  if (input.rings.filter((at) => now - at < HOUR_MS).length >= prefs.maxCallsPerHour) return false;
+  const lastContact = Math.max(input.lastCallEndedAt ?? Number.NEGATIVE_INFINITY, input.lastRingAt ?? Number.NEGATIVE_INFINITY);
+  return !(Number.isFinite(lastContact) && now < lastContact + prefs.cooldownMinutes * 60_000);
+}

@@ -52,7 +52,8 @@ import {
   type WorktreeInfo,
 } from "../worktree.js";
 import type { CreatedWorktree, Result } from "../worktree-create.js";
-import { placeSpoken } from "./place.js";
+import { placeSpoken, projectOf } from "./place.js";
+import type { ExternalWaiting } from "./inbox.js";
 import type { PlayOps, PlayNotice } from "../play/service.js";
 import type { wire } from "@pew2/protocol";
 import { liveUpdateNote } from "./liveUpdates.js";
@@ -323,6 +324,30 @@ export class VoiceService {
   /** Play approvals for `list_waiting`; empty when Play is off. */
   playWaiting(): Record<string, unknown>[] {
     return this.deps.play?.waiting() ?? [];
+  }
+
+  /**
+   * What waits on the user outside a session's own approvals, questions and
+   * plans, for the voice inbox (rings and the call's briefing): EZ Coder Play
+   * work, and goal tasks paused for them ("needs you", stalled, "keep going?").
+   * A goal task blocked on an approval or a question is left out: its session
+   * already holds that request, so it is a session item.
+   */
+  inboxWaiting(): ExternalWaiting[] {
+    const goals = this.store
+      .tasks()
+      .filter((task) => task.goal && task.state === "blocked" && !task.approval && !task.question)
+      .slice(0, 20)
+      .map((task): ExternalWaiting => ({
+        origin: "goal",
+        kind: "needs_you",
+        ref: task.taskId,
+        ...(task.sessionId ? { sessionId: task.sessionId } : null),
+        project: projectOf(task),
+        work: task.goal?.objective ?? task.title,
+        what: (task.goal?.progress?.needsYou ?? task.history.at(-1)?.note ?? "it needs you").replace(/^The goal needs you:\s*/, ""),
+      }));
+    return [...(this.deps.play?.inboxWaiting() ?? []), ...goals];
   }
 
   /** Play news to every call in progress, spoken at the next pause. */

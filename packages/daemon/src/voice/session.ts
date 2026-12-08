@@ -5,10 +5,9 @@
  * Instructions and tools are bound to the secret here, on the daemon, so what
  * Pew says and may do ships on the daemon's rail rather than the App Store's.
  */
-import type { wire } from "@pew2/protocol";
 import { sessionName } from "./notes.js";
 import type { FetchLike } from "./credentials.js";
-import { describeItem } from "./inbox.js";
+import { describeItem, externalHowTo, type RingItem } from "./inbox.js";
 
 export const REALTIME_MODEL = "gpt-realtime-2.1-mini";
 export const REALTIME_VOICE = "marin";
@@ -192,7 +191,7 @@ Rules:
 const BRIEFING_SESSIONS = 12;
 
 export function buildInstructions(
-  items: readonly wire.VoiceInboxItem[],
+  items: readonly RingItem[],
   statuses: readonly SessionStatus[],
   focus?: string,
   now: number = Date.now(),
@@ -223,6 +222,12 @@ export function buildInstructions(
   if (focus && ordered[0]?.id === focus) lines.push(`Lead with item ${focus}.`);
   for (const item of ordered) {
     const mins = Math.max(0, Math.round((now - item.since) / 60_000));
+    // EZ Coder Play work and paused goals are answered with their own tools,
+    // never answer_permission/answer_question, and are never auto-approved.
+    if (item.external) {
+      lines.push(`- [${item.id}] (${externalHowTo(item.external)}; waiting ${mins} min) ${describeItem(item)}`);
+      continue;
+    }
     lines.push(`- [${item.id}] (${item.kind}, session ${item.sessionId}, waiting ${mins} min) ${describeItem(item)}`);
   }
   // Every open session, so Pew can answer "what are my agents doing?" from

@@ -7,6 +7,7 @@
  * it was registered: the daemon touches the inbox right after each one.
  */
 import { wire } from "@pew2/protocol";
+import { speakable } from "./safety.js";
 
 /** What the inbox reads off one live session. */
 export interface InboxSource {
@@ -16,6 +17,136 @@ export interface InboxSource {
   permissions?: ReadonlyMap<string, unknown>;
   asks?: ReadonlyMap<string, unknown[]>;
   plan?: wire.PlanState;
+}
+
+/**
+ * Something outside the live sessions that waits on the user: EZ Coder Play
+ * work (a risky step, a scope request, a channel question, a plan awaiting
+ * their go-ahead) or a voice-task goal paused for them. It rings and briefs a
+ * call like a session item, but it is daemon-only: never in `voice.inbox` or
+ * `voice.session.items`, because the call screen's cards and
+ * `answer_permission`/`answer_question` are session-only. It is answered
+ * through its own tools (Play's, or the goal tools), with their confirm rules.
+ */
+export interface ExternalWaiting {
+  origin: "play" | "goal";
+  kind: "approval" | "scope" | "question" | "plan" | "needs_you";
+  /** The id its own tool takes: approvalId, questionId, objectiveId, or a goal's taskId. */
+  ref: string;
+  /** A goal task's live session, so arming that chat covers it. */
+  sessionId?: string;
+  /** The project's folder or repository name. */
+  project?: string;
+  /** The work's title. */
+  work?: string;
+  /** What it waits on, one line. */
+  what: string;
+}
+
+/** An inbox item as ringing and the briefing see it: a session's, or an external one (`external` set). */
+export type RingItem = wire.VoiceInboxItem & { external?: ExternalWaiting & { who: string } };
+
+/** The inbox id of an external item: `play:approval:<approvalId>`, `goal:needs_you:<taskId>`… Scope requests are approvals. */
+export const externalItemId = (origin: ExternalWaiting["origin"], kind: ExternalWaiting["kind"], ref: string) =>
+  `${origin}:${kind === "scope" ? "approval" : kind}:${ref}`;
+
+const EXTERNAL_KIND: Record<ExternalWaiting["kind"], wire.VoiceInboxItem["kind"]> = {
+  approval: "approval",
+  scope: "approval",
+  question: "question",
+  plan: "plan",
+  needs_you: "plan",
+};
+
+/** How the lock screen names it: "billing-api plan", "billing-api goal", the project, or the work. */
+function externalWho(entry: ExternalWaiting): string {
+  const name = entry.project ?? entry.work ?? "EZ Coder";
+  if (entry.kind === "plan") return `${name} plan`;
+  if (entry.kind === "needs_you") return `${name} goal`;
+  return name;
+}
+
+/**
+ * External items, oldest first, stamped like `buildInbox` (`firstSeen` is its
+ * own map: `buildInbox` prunes everything it doesn't make). Every string is
+ * made speakable here, since it reaches the voice model and the lock screen.
+ */
+export function buildExternalInbox(
+  entries: Iterable<ExternalWaiting>,
+  firstSeen: Map<string, number>,
+  now: number,
+): RingItem[] {
+  const items: RingItem[] = [];
+  const seen = new Set<string>();
+  for (const raw of entries) {
+    const id = externalItemId(raw.origin, raw.kind, raw.ref);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const project = raw.project ? speakable(raw.project, 40) : undefined;
+    const work = raw.work ? speakable(raw.work, 80) : undefined;
+    const entry: ExternalWaiting = {
+      origin: raw.origin,
+      kind: raw.kind,
+      ref: raw.ref,
+      ...(raw.sessionId ? { sessionId: raw.sessionId } : {}),
+      ...(project ? { project } : {}),
+      ...(work ? { work } : {}),
+      what: speakable(raw.what, 160) || "it needs you",
+    };
+    let since = firstSeen.get(id);
+    if (since === undefined) {
+      since = now;
+      firstSeen.set(id, since);
+    }
+    items.push({
+      id,
+      sessionId: raw.sessionId ?? `${raw.origin}:${raw.ref}`,
+      kind: EXTERNAL_KIND[raw.kind],
+      requestId: raw.ref,
+      ...(project ? { folder: project } : {}),
+      title: entry.what,
+      since,
+      external: { ...entry, who: externalWho(entry) },
+    });
+  }
+  for (const id of [...firstSeen.keys()]) if (!seen.has(id)) firstSeen.delete(id);
+  return items.sort((a, b) => a.since - b.since || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** One spoken line for an external item. */
+function describeExternal(entry: ExternalWaiting): string {
+  const where = entry.project ?? entry.work ?? "EZ Coder work";
+  const work = entry.work && entry.work !== where ? ` (${entry.work})` : "";
+  switch (entry.kind) {
+    case "approval":
+      return `${where}${work} needs your approval: ${entry.what}`;
+    case "scope":
+      return `${where}${work} asks for more scope: ${entry.what}`;
+    case "question":
+      return `${where}${work} asks: ${entry.what}`;
+    case "plan":
+      return `${where} has a plan waiting for your go-ahead: ${entry.work ?? entry.what}`;
+    case "needs_you":
+      return `${where}${work} goal is paused and needs you: ${entry.what}`;
+  }
+}
+
+/** Which tool answers an external item, for the call instructions. Never auto-approved. */
+export function externalHowTo(entry: ExternalWaiting): string {
+  if (entry.origin === "goal")
+    return `goal task ${entry.ref}: goal_status, then follow_up with taskId ${entry.ref} once they say what to do`;
+  switch (entry.kind) {
+    case "approval":
+      return `EZ Coder Play approval ${entry.ref}: answer_play_approval with approvalId ${entry.ref}; approving needs their spoken yes and the confirmToken`;
+    case "scope":
+      return `EZ Coder Play scope request ${entry.ref}: expand_scope with approvalId ${entry.ref} after their spoken yes and the confirmToken, or answer_play_approval deny`;
+    case "question":
+      return `EZ Coder Play question ${entry.ref}: answer_play_question with questionId ${entry.ref}; it reads the answer back for a yes first`;
+    case "plan":
+      return `EZ Coder Play plan ${entry.ref}: read it with plan_backlog_item (objectiveId ${entry.ref}), then start_planned_work only after an explicit yes with the confirmToken`;
+    default:
+      return `EZ Coder Play item ${entry.ref}`;
+  }
 }
 
 export const itemId = (sessionId: string, kind: wire.VoiceInboxItem["kind"], requestId: string) =>
@@ -123,7 +254,8 @@ export function inboxSignature(items: readonly wire.VoiceInboxItem[]): string {
 }
 
 /** One spoken line per item, for the briefing and the push body. */
-export function describeItem(item: wire.VoiceInboxItem): string {
+export function describeItem(item: RingItem): string {
+  if (item.external) return describeExternal(item.external);
   const where = item.folder ?? item.agentName ?? "an agent";
   switch (item.kind) {
     case "approval":
@@ -141,10 +273,10 @@ export function describeItem(item: wire.VoiceInboxItem): string {
  * ("billing"), or the first plus how many more ("billing +2"). Oldest first,
  * the order a call leads with. Undefined when nothing names a project.
  */
-export function ringWho(items: readonly wire.VoiceInboxItem[]): string | undefined {
+export function ringWho(items: readonly RingItem[]): string | undefined {
   const names: string[] = [];
   for (const item of [...items].sort((a, b) => a.since - b.since)) {
-    const name = item.folder ?? item.agentName;
+    const name = item.external?.who ?? item.folder ?? item.agentName;
     if (name && !names.includes(name)) names.push(name);
   }
   if (names.length === 0) return undefined;
@@ -152,7 +284,7 @@ export function ringWho(items: readonly wire.VoiceInboxItem[]): string | undefin
   return names.length === 1 ? first : `${first} +${names.length - 1}`;
 }
 
-export function summariseInbox(items: readonly wire.VoiceInboxItem[], max = 3): string {
+export function summariseInbox(items: readonly RingItem[], max = 3): string {
   if (items.length === 0) return "Nothing waiting.";
   const head = items.length === 1 ? "1 thing waiting" : `${items.length} things waiting`;
   const shown = items.slice(0, max).map(describeItem).join("; ");

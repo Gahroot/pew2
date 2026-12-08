@@ -16,8 +16,13 @@
  *    replaces the older banner on iOS, and they stack on Android) and the
  *    badge = pending Play approvals.
  *
+ *  - With "Ring me" on, a notice whose item a ring covers (`carried`: it
+ *    rang, or a ring is due within the batch window) is not pushed: the ring
+ *    is the one alert. Only approvals, scope requests and questions can be.
+ *
  * The clock and timers are injected, so it is deterministic in tests.
  */
+import { externalItemId } from "../voice/inbox.js";
 import { speakable } from "../voice/safety.js";
 import type { PlayNotice } from "./service.js";
 
@@ -47,6 +52,21 @@ export interface PlayNotifierOptions {
   /** After a push about an objective, later news about it waits this long. */
   windowMs?: number;
   hourlyCap?: number;
+  /**
+   * Whether a voice ring stands in for this notice's push (`VoiceController.
+   * ringCarries` on `noticeItemId`). Asked when the burst flushes, so the
+   * inbox has the item by then. Absent: every notice is pushed.
+   */
+  carried?: (notice: PlayNotice) => boolean;
+}
+
+/** The voice inbox item a notice is about, when it is one that waits on the user. */
+export function noticeItemId(notice: PlayNotice): string | undefined {
+  if ((notice.kind === "approval" || notice.kind === "scope") && notice.approvalId)
+    return externalItemId("play", notice.kind, notice.approvalId);
+  if (notice.kind === "question" && notice.questionId)
+    return externalItemId("play", "question", notice.questionId);
+  return undefined;
 }
 
 const PUSHABLE: ReadonlySet<PlayNoticeKind> = new Set([
@@ -150,7 +170,8 @@ export class PlayNotifier {
     const bucket = this.buckets.get(key);
     if (!bucket) return;
     bucket.timer = undefined;
-    const notices = bucket.notices.splice(0);
+    const carried = this.options.carried;
+    const notices = bucket.notices.splice(0).filter((n) => !carried?.(n));
     if (notices.length === 0) return;
     bucket.quietUntil = this.now() + this.windowMs;
     // Forget a quiet bucket once its window is over, so the map stays bounded.

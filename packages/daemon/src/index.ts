@@ -33,7 +33,7 @@ import type { wire } from "@pew2/protocol";
 import { DaemonConnectSession } from "./daemon/connect-session.js";
 import { pushPlayNotice, pushVoiceRing } from "./push.js";
 import { PlayOps } from "./play/service.js";
-import { PlayNotifier } from "./play/notices.js";
+import { PlayNotifier, noticeItemId } from "./play/notices.js";
 import { VoiceController } from "./voice/controller.js";
 import { voicePaths } from "./voice/credentials.js";
 import { ThreadStore, threadKey } from "./voice/threads.js";
@@ -156,6 +156,9 @@ export class Daemon extends DaemonConnectSession {
             asks: session.asks,
             plan: session.plan,
           })),
+        // EZ Coder Play work and paused goals ring and brief a call too, but
+        // stay out of the app's `voice.inbox` (its cards are session-only).
+        externalItems: () => this.voiceReady?.inboxWaiting() ?? [],
         boardSources: () =>
           [...this.sessions.values()]
             .filter((session) => session.live)
@@ -975,7 +978,11 @@ export class Daemon extends DaemonConnectSession {
           ...(play ? { play } : null),
           dataDir: dirname(userProvidersDir(this.env)),
           env: this.env,
-          emit: (message) => this.send(message),
+          emit: (message) => {
+            this.send(message);
+            // A goal task pausing for the user (or moving on) changes the inbox.
+            if ((message as { t?: unknown } | null)?.t === "voice.event") this.voiceController?.inboxChanged();
+          },
           host: this.voiceHost(),
           projectPaths: () => this.voiceProjectPaths(),
           usableProviders: () =>
@@ -1003,6 +1010,8 @@ export class Daemon extends DaemonConnectSession {
           if (this.playKeepRunning) service.play?.keepRunning();
         }
         this.voiceReady = service;
+        // Play's snapshot and paused goals may already be waiting.
+        this.voiceController?.inboxChanged();
         return service;
       });
     return this.voiceStarting;
@@ -1022,12 +1031,21 @@ export class Daemon extends DaemonConnectSession {
           this.voiceReady?.notePlay(delivery);
         },
         badge: () => this.voiceReady?.play?.cachedApprovals().length,
+        // An item that rings (or is about to) gets the ring, not a second alert.
+        carried: (notice) => {
+          const id = noticeItemId(notice);
+          return id !== undefined && (this.voiceController?.ringCarries(id) ?? false);
+        },
       });
       this.playNotifier = notifier;
       return await PlayOps.create({
         dataDir: dirname(userProvidersDir(this.env)),
         env: this.env,
-        emit: (message) => this.send(message),
+        emit: (message) => {
+          this.send(message);
+          // Play's approvals, questions and plans are voice inbox items.
+          this.voiceController?.inboxChanged();
+        },
         notify: (notice) => notifier.add(notice),
       });
     } catch (error) {
