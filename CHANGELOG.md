@@ -11,6 +11,15 @@ installs them separately, and what an app and a daemon must agree on is
 
 Dates are the day the tag was cut.
 
+## 0.10.1 — 2026-12-08
+
+### Fixed
+
+- **Pew now uses the Play service the EZ Coder app starts.** The app's own copy
+  reported its version as 0.0.0, so Pew said "EZ Coder needs updating to use
+  Play" even with an up-to-date app. A service that offers Play objectives is now
+  accepted whatever number it reports.
+
 ## 0.10.0 — 2026-12-07
 
 ### Added
