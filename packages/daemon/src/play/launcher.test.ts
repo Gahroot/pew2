@@ -187,6 +187,7 @@ test("client: distinct sentences for not installed, needs updating and starting"
   const fake = await new FakePlay().start();
   cleanup.push(() => fake.stop());
   fake.healthVersion = "6.2.0";
+  fake.healthFeatures = []; // an old Play advertises no features
   await fake.writeServiceFile(join(dir, "service.json"));
   let spawns = 0;
   const old = new PlayClient({
@@ -199,6 +200,14 @@ test("client: distinct sentences for not installed, needs updating and starting"
   expect(await old.connection()).toMatchObject({ ok: false, say: PROBLEM_SAY.outdated });
   expect(PROBLEM_SAY.outdated).toBe("EZ Coder needs updating to use Play.");
   expect(spawns).toBe(0);
+  fake.healthVersion = "6.3.0";
+  expect((await old.connection()).ok).toBe(true);
+  // The EZ Coder app's bundled service reports 0.0.0 but advertises objectives: accepted.
+  fake.healthVersion = "0.0.0";
+  fake.healthFeatures = ["objectives", "requests", "artifacts.v2"];
+  expect((await old.connection()).ok).toBe(true);
+  fake.healthFeatures = [];
+  expect(await old.connection()).toMatchObject({ ok: false, say: PROBLEM_SAY.outdated });
   fake.healthVersion = "6.3.0";
   expect((await old.connection()).ok).toBe(true);
 

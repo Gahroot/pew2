@@ -240,7 +240,10 @@ export class PlayClient {
         ? body.features.filter((f): f is string => typeof f === "string").slice(0, 50)
         : [],
     );
+    // A service that advertises objectives is new enough whatever its number:
+    // the EZ Coder app's bundled service reports its sidecar as 0.0.0.
     if (
+      !this.features.has("objectives") &&
       version &&
       /^\d+\.\d+\.\d+/.test(version) &&
       compareVersions(version, this.options.minVersion ?? MIN_PLAY_VERSION) < 0
