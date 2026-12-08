@@ -18,9 +18,11 @@ new_sqlite_classes = ["PairingRoom"]
 [observability]
 enabled = true
 
-# APNs VoIP push (POST /voip). The signing key itself is the secret APNS_KEY
-# (`wrangler secret put APNS_KEY` with the .p8 PEM text); these are not secret.
+# APNs VoIP push (POST /voip). The signing key and its id are secrets, set once
+# per deployment: `wrangler secret put APNS_KEY` (the .p8 PEM text) and
+# `wrangler secret put APNS_KEY_ID`. Until both exist /voip answers 503 and the
+# daemon falls back to a banner. These two are not secret: the Apple team and
+# the app the calls are for (this fork ships com.prestyj.pew2).
 [vars]
-APNS_KEY_ID = "G9J85F9X9S"
-APNS_TEAM_ID = "396M7LY29W"
-APNS_BUNDLE_ID = "io.github.kenkaiii.pew2"
+APNS_TEAM_ID = "JYPR97N8T4"
+APNS_BUNDLE_ID = "com.prestyj.pew2"
